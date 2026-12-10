@@ -1577,6 +1577,7 @@ int main() {
             }
             resp = http_response(200, "OK", "{\"current\":\"" + json_escape_str(wsm_root) +
                                  "\",\"installed\":" + (found.installed ? "true" : "false") +
+                                 ",\"wsm_folder\":" + (found.wsm_folder ? "true" : "false") +
                                  ",\"root\":\"" + json_escape_str(found.root) +
                                  "\",\"adopted\":" + (wsm::runtime::adopted_runtime_root().empty() ? "false" : "true") +
                                  ",\"candidates\":[" + list + "]}");
@@ -1587,14 +1588,16 @@ int main() {
             std::string root, error;
             if (body == "scan" || body.empty()) {
                 const auto found = wsm::runtime::locate_existing_runtime();
-                if (found.installed) root = found.root;
+                if (found.installed || found.wsm_folder) root = found.root;
                 else error = found.problem;
             } else root = body;
             const bool ok = !root.empty() && wsm::runtime::adopt_runtime_root(root, error);
+            const bool has_macos = ok && wsm::runtime::describe_runtime(root).installed;
             // The running wsmd keeps the root it started with: WSM+ restarts to use another one.
-            resp = ok ? http_response(200, "OK", "{\"ok\":true,\"root\":\"" + json_escape_str(root) + "\",\"restart\":true}")
+            resp = ok ? http_response(200, "OK", "{\"ok\":true,\"root\":\"" + json_escape_str(root) +
+                            "\",\"installed\":" + (has_macos ? "true" : "false") + ",\"restart\":true}")
                       : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" +
-                            json_escape_str(error.empty() ? "That folder holds no WSM runtime." : error) + "\"}");
+                            json_escape_str(error.empty() ? "That folder holds no WSM installation." : error) + "\"}");
         } else if (method == "GET" && path == "/api/desktop") {
             resp = http_response(200, "OK", std::string("{\"open\":") + (streamer.desktop_open() ? "true" : "false") +
                                  ",\"fullscreen\":" + (streamer.desktop_fullscreen() ? "true" : "false") + "}");

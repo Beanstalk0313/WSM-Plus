@@ -55,23 +55,30 @@ Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtim
   still wins over both. New helper `save_wsmplus_root()` writes that file.
 - New `runtime_locator.hpp/.cpp`:
   - `find_runtime_roots()`: candidate WSM roots, in order: the current root, `%WSM_ROOT%`,
-    `%LOCALAPPDATA%\WSMPlus\root.txt`, `%LOCALAPPDATA%\WSM\root.txt`, `%LOCALAPPDATA%\WSM`,
-    `%ProgramFiles%\WSM`, `%ProgramFiles(x86)%\WSM`, `%ProgramData%\WSM`, WSM's uninstall entry
-    (`InstallLocation`), `<folder of the exe>\WSM`, and `<drive>:\WSM` on every drive.
-  - `describe_runtime(root)`: a runtime is installed when
-    `<root>\runtime\reims-ctl\vms\<vm>\vm.toml` exists (any runtime folder name). Also reports
-    whether it is running (`qemu.pid` or `qmp.sock`).
-  - `locate_existing_runtime()`: the first installed one.
-  - `adopt_runtime_root(root, err)`: validates the folder, then `save_wsmplus_root()`. Nothing is
-    copied, moved or deleted.
+    `%LOCALAPPDATA%\WSMPlus\root.txt`, `%LOCALAPPDATA%\WSM\root.txt`,
+    `%LOCALAPPDATA%\Programs\WSM` (WSM's own setup folder), `%LOCALAPPDATA%\Programs\WSMPlus`,
+    `%LOCALAPPDATA%\WSM`, `%ProgramFiles%\WSM`, `%ProgramFiles(x86)%\WSM`, `%ProgramData%\WSM`,
+    WSM's uninstall entry (`InstallLocation`), `<folder of the exe>\WSM`, and `<drive>:\WSM` on
+    every drive. `locate_existing_runtime()` names no folder when it finds nothing, so the user
+    never sees "that folder" for a folder they did not choose.
+  - `describe_runtime(root)`: a macOS runtime is installed when
+    `<root>\runtime\reims-ctl\vms\<vm>\vm.toml` exists (any runtime folder name). A folder is a
+    **WSM folder** when it has `runtime\reims-ctl`, `cache\cargo\bin\reims-ctl.exe` or
+    `bin\wsmd.exe`: WSM is installed there, with or without macOS. Also reports whether a runtime
+    is running (`qemu.pid` or `qmp.sock`).
+  - `locate_existing_runtime()`: the first installed runtime; with none, the first WSM folder (so
+    setup can run with that folder's tools); with neither, a message that names no folder.
+  - `adopt_runtime_root(root, err)`: accepts an installed runtime or a WSM folder, then
+    `save_wsmplus_root()`. Nothing is copied, moved or deleted.
 - `wsmd.cpp` endpoints (inserted before `/api/settings/resources`):
   - `GET /api/settings/runtime-location` -> current root, whether a runtime is installed, whether
     it was adopted, and the candidate list.
   - `POST /api/settings/runtime-location` with body `scan` (find the first installed runtime) or a
     folder path (use that one). Answers `restart:true`: `wsmd` keeps the root it started with.
 - The setup wizard (`src/wsm-manager/setup.js`, step 2 "Runtime") adds the button **Use the WSM
-  runtime already on this PC**. It calls the same `scan` endpoint, so the wizard is not the only
-  way in when a runtime is already installed.
+  runtime already on this PC** (same `scan` endpoint) and a text field with **Use this folder**,
+  which sends the typed folder to the same endpoint. A folder WSM+ does not know (portable copy,
+  moved runtime) can be chosen that way.
 
 ### 3. Full macOS desktop in one window, windowed or full screen
 

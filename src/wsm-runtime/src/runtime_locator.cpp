@@ -114,6 +114,9 @@ std::vector<std::string> find_runtime_roots() {
         const fs::path base(local_app);
         add_candidate(roots, seen, read_first_line(base / "WSMPlus" / "root.txt"));
         add_candidate(roots, seen, read_first_line(base / "WSM" / "root.txt"));
+        // WSM's own setup installs to %LOCALAPPDATA%\Programs\WSM (packaging\wsm-setup.iss).
+        add_candidate(roots, seen, (base / "Programs" / "WSM").string());
+        add_candidate(roots, seen, (base / "Programs" / "WSMPlus").string());
         add_candidate(roots, seen, (base / "WSM").string());
         add_candidate(roots, seen, (base / "WSM").string() + "\\root");
     }
@@ -137,36 +140,53 @@ std::vector<std::string> find_runtime_roots() {
 RuntimeLocation describe_runtime(const std::string& root) {
     RuntimeLocation r;
     r.root = trimmed(root);
-    if (r.root.empty()) { r.problem = "No WSM runtime was found on this PC."; return r; }
+    if (r.root.empty()) { r.problem = "No WSM folder was chosen."; return r; }
+    std::error_code ec;
+    // The tools a WSM folder has: the runtime owner, QEMU, or the programs themselves.
+    r.wsm_folder = fs::exists(fs::path(r.root) / "runtime" / "reims-ctl", ec) && !ec;
+    if (!r.wsm_folder) r.wsm_folder = fs::exists(fs::path(r.root) / "cache" / "cargo" / "bin" / "reims-ctl.exe", ec) && !ec;
+    if (!r.wsm_folder) r.wsm_folder = fs::exists(fs::path(r.root) / "bin" / "wsmd.exe", ec) && !ec;
     std::string vm_dir;
     r.installed = has_runtime(r.root, &vm_dir);
     r.vm_dir = vm_dir;
-    if (!r.installed) { r.problem = "That folder holds no WSM runtime."; return r; }
-    std::error_code ec;
+    if (!r.installed && !r.wsm_folder) {
+        r.problem = "That folder holds no WSM installation.";
+        return r;
+    }
+    if (!r.installed) {
+        r.problem = "WSM is installed there, but macOS is not set up yet.";
+        return r;
+    }
     r.running = fs::exists(fs::path(vm_dir) / "qemu.pid", ec) && !ec;
     if (!r.running) r.running = fs::exists(fs::path(vm_dir) / "qmp.sock", ec) && !ec;
     return r;
 }
 
 RuntimeLocation locate_existing_runtime() {
-    RuntimeLocation first_problem;
-    for (const auto& root : find_runtime_roots()) {
+    const auto roots = find_runtime_roots();
+    RuntimeLocation program_folder;   // a WSM folder whose macOS was never set up
+    for (const auto& root : roots) {
         auto location = describe_runtime(root);
         if (location.installed) {
-            // WSM+ already uses this one: nothing to add.
             location.problem.clear();
             return location;
         }
-        if (first_problem.root.empty()) first_problem = location;
+        if (!program_folder.wsm_folder && location.wsm_folder) program_folder = location;
     }
-    first_problem.installed = false;
-    if (first_problem.problem.empty()) first_problem.problem = "No WSM runtime was found on this PC.";
-    return first_problem;
+    // WSM is there but has no macOS: still useful, because setup can run in that folder.
+    if (program_folder.wsm_folder) return program_folder;
+    // No folder is named here: the user never picked one, and the folder that was checked last
+    // says nothing useful about why there is no runtime.
+    RuntimeLocation none;
+    none.problem = roots.empty() ? "No WSM folders were found on this PC."
+                                 : "No WSM runtime was found in the " + std::to_string(roots.size()) +
+                                       " WSM folders on this PC. Choose the folder yourself.";
+    return none;
 }
 
 bool adopt_runtime_root(const std::string& root, std::string& err) {
     const auto location = describe_runtime(root);
-    if (!location.installed) { err = location.problem; return false; }
+    if (!location.installed && !location.wsm_folder) { err = location.problem; return false; }
     if (!wsm::core::save_wsmplus_root(location.root)) {
         err = "WSM+ couldn't save the runtime location.";
         return false;

@@ -778,6 +778,8 @@ async function refreshRuntimeLocation() {
   if (r.installed) {
     note.textContent = `WSM+ uses the macOS runtime in ${r.root}.` +
       (r.adopted ? "" : " WSM+ found it on this PC, so no new setup is needed.");
+  } else if (r.root) {
+    note.textContent = `WSM+ uses ${r.root}. macOS is not set up there yet.`;
   } else {
     note.textContent = "No macOS runtime was found in the WSM folders on this PC. Use Find to look again.";
   }

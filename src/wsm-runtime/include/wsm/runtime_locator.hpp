@@ -15,11 +15,14 @@
 namespace wsm::runtime {
 
 struct RuntimeLocation {
-    bool installed = false;   // vm.toml found: the folder holds a runtime WSM can start
+    bool installed = false;   // vm.toml found: the folder holds a macOS runtime WSM can start
+    // A WSM program folder: the runtime tools are there (reims-ctl, QEMU) or WSM's own programs.
+    // Adopting one is useful without a macOS disk too: WSM+ can run its setup there.
+    bool wsm_folder = false;
     bool running = false;     // a qemu.pid or qmp.sock is there: macOS is (or was) up
     std::string root;         // WSM root that holds the runtime
     std::string vm_dir;       // <root>\runtime\reims-ctl\vms\<vm>
-    std::string problem;      // why installed is false, for the user
+    std::string problem;      // why the folder can't be used, for the user
 };
 
 // Every folder on this PC that looks like a WSM installation, best first (the current root

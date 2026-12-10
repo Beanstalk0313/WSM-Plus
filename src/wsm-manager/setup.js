@@ -98,7 +98,9 @@ const VIEWS = {
       note.className = "fine";
       const result = await api("/api/settings/runtime-location", { method: "POST", body: "scan" });
       if (result.ok) {
-        note.textContent = `Found the WSM runtime in ${result.root}. Close WSM+ and open it again to use it.`;
+        note.textContent = result.installed
+          ? `Found the macOS runtime in ${result.root}. Close WSM+ and open it again to use it.`
+          : `Found WSM in ${result.root}, but macOS is not set up there yet. Close WSM+ and open it again to set it up.`;
       } else {
         note.textContent = result.error || "No WSM runtime was found on this PC.";
         existing.disabled = false;
@@ -106,6 +108,35 @@ const VIEWS = {
       pane.appendChild(note);
     };
     pane.appendChild(existing);
+    // WSM+ when the search finds nothing, the folder can still be chosen by hand (a portable
+    // copy, a moved runtime, or an install WSM+ does not know about).
+    const picker = document.createElement("div");
+    picker.style.cssText = "display:flex;gap:8px;align-items:center;margin-top:12px";
+    const pathInput = document.createElement("input");
+    pathInput.type = "text";
+    pathInput.placeholder = "C:\\Users\\you\\AppData\\Local\\Programs\\WSM";
+    pathInput.setAttribute("aria-label", "WSM folder");
+    pathInput.style.flex = "1";
+    const usePath = document.createElement("button");
+    usePath.className = "btn quiet";
+    usePath.type = "button";
+    usePath.textContent = "Use this folder";
+    usePath.onclick = async () => {
+      const folder = pathInput.value.trim().replace(/^"|"$/g, "");
+      if (!folder) { pathInput.focus(); return; }
+      usePath.disabled = true;
+      const result = await api("/api/settings/runtime-location", { method: "POST", body: folder });
+      const note = document.createElement("p");
+      note.className = "fine";
+      if (result.ok) {
+        note.textContent = result.installed
+          ? `WSM+ now uses the macOS runtime in ${result.root}. Close WSM+ and open it again.`
+          : `WSM+ now uses ${result.root}. macOS is not set up there yet, so setup continues in that folder.`;
+      } else { note.textContent = result.error || "That folder holds no WSM installation."; usePath.disabled = false; }
+      pane.appendChild(note);
+    };
+    picker.append(pathInput, usePath);
+    pane.appendChild(picker);
     foot(["Continue", () => go("review"), true], ["Back", () => go("welcome")]);
   },
 

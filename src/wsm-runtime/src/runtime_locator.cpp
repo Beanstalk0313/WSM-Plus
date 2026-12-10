@@ -151,7 +151,7 @@ RuntimeLocation describe_runtime(const std::string& root) {
 RuntimeLocation locate_existing_runtime() {
     RuntimeLocation first_problem;
     for (const auto& root : find_runtime_roots()) {
-        const auto location = describe_runtime(root);
+        auto location = describe_runtime(root);
         if (location.installed) {
             // WSM+ already uses this one: nothing to add.
             location.problem.clear();

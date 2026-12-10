@@ -1517,8 +1517,8 @@ int main() {
                 }).detach();
                 resp = http_response(200, "OK", "{\"ok\":true}");
             } else resp = http_response(400, "Bad Request", "{\"ok\":false}");
-        } else if (method == "GET" && path == "/api/settings/start-menu-shortcut" ||
-                   method == "POST" && path == "/api/settings/start-menu-shortcut") {
+        } else if ((method == "GET" && path == "/api/settings/start-menu-shortcut") ||
+                   (method == "POST" && path == "/api/settings/start-menu-shortcut")) {
             // WSM+: each new Mac app gets its Start menu entry unless this is off. Apps that are
             // already there keep their shortcut (Settings > "Start menu entry").
             if (method == "GET") {
@@ -1530,8 +1530,8 @@ int main() {
                                 wsm::runtime::set_shortcut_settings(value == "on", wsm::runtime::desktop_shortcuts_enabled());
                 resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             }
-        } else if (method == "GET" && path == "/api/settings/desktop-shortcut" ||
-                   method == "POST" && path == "/api/settings/desktop-shortcut") {
+        } else if ((method == "GET" && path == "/api/settings/desktop-shortcut") ||
+                   (method == "POST" && path == "/api/settings/desktop-shortcut")) {
             // WSM+: the Desktop icon of each new Mac app, separately from its Start menu entry.
             if (method == "GET") {
                 resp = http_response(200, "OK", std::string("{\"enabled\":") +

@@ -53,10 +53,13 @@ inline std::string resolve_wsm_root() {
     }
 
     // 3. Portable layout relative to exe (e.g. <root>\bin\wsmd.exe or <root>\build\native\bin\wsmd.exe)
+    // WSM+: six folders up, because a Visual Studio build puts the programs at
+    // <root>\build\native\bin\Release, five folders below the source root. With four, a source
+    // build fell through to %LOCALAPPDATA%\WSM and showed "Setup not found".
     char exe_buf[MAX_PATH] = {};
     if (GetModuleFileNameA(nullptr, exe_buf, MAX_PATH) > 0) {
         fs::path p = fs::path(exe_buf).parent_path();
-        for (int up = 0; up < 4; ++up) {
+        for (int up = 0; up < 6; ++up) {
             if (fs::exists(p / "src" / "wsm-manager") || fs::exists(p / "ui")) {
                 return p.string();
             }

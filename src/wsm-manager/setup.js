@@ -86,6 +86,26 @@ const VIEWS = {
     const sync = () => pane.querySelectorAll(".choice").forEach((c) => c.setAttribute("aria-checked", String(c.dataset.v === S.runtime)));
     pane.querySelectorAll(".choice").forEach((c) => (c.onclick = () => { S.runtime = c.dataset.v; sync(); }));
     sync();
+    // WSM+: skip the download when this PC already has a WSM runtime (an older WSM install).
+    const existing = document.createElement("button");
+    existing.className = "btn quiet";
+    existing.type = "button";
+    existing.textContent = "Use the WSM runtime already on this PC";
+    existing.style.marginTop = "12px";
+    existing.onclick = async () => {
+      existing.disabled = true;
+      const note = document.createElement("p");
+      note.className = "fine";
+      const result = await api("/api/settings/runtime-location", { method: "POST", body: "scan" });
+      if (result.ok) {
+        note.textContent = `Found the WSM runtime in ${result.root}. Close WSM+ and open it again to use it.`;
+      } else {
+        note.textContent = result.error || "No WSM runtime was found on this PC.";
+        existing.disabled = false;
+      }
+      pane.appendChild(note);
+    };
+    pane.appendChild(existing);
     foot(["Continue", () => go("review"), true], ["Back", () => go("welcome")]);
   },
 

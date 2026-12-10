@@ -69,6 +69,9 @@ Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtim
     it was adopted, and the candidate list.
   - `POST /api/settings/runtime-location` with body `scan` (find the first installed runtime) or a
     folder path (use that one). Answers `restart:true`: `wsmd` keeps the root it started with.
+- The setup wizard (`src/wsm-manager/setup.js`, step 2 "Runtime") adds the button **Use the WSM
+  runtime already on this PC**. It calls the same `scan` endpoint, so the wizard is not the only
+  way in when a runtime is already installed.
 
 ### 3. Full macOS desktop in one window, windowed or full screen
 
@@ -96,7 +99,21 @@ screendumps as fallback, and `input-send-event` for input. No new capture path.
   - `POST /api/desktop/open` with body `windowed` or `fullscreen` (wakes the runtime first)
   - `POST /api/desktop/close`
 
-### 4. Manager interface (the settings panel)
+### 4. Where WSM+ finds its own page
+
+Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/src/wsmd.cpp`
+
+Without this, a Visual Studio build showed a black window with **Setup not found**.
+
+- `resolve_wsm_root()` step 3 looks **six** folders up from the program, not four. A Visual Studio
+  build puts the programs at `<root>\build\native\bin\Release`, five folders below the source
+  root; with four, the root fell back to `%LOCALAPPDATA%\WSM`, which has no `ui` folder.
+- `wsmd.cpp` (`ui_dir`, just after the root is resolved) finds the page next to the program first:
+  `<exe dir>\ui`, then `src\wsm-manager` or `ui` up to seven folders above the program; only then
+  `wsm_root\src\wsm-manager` and `wsm_root\ui`. The page therefore belongs to this build, even
+  when Settings points WSM+ at another WSM installation's runtime (change 2).
+
+### 5. Manager interface (the settings panel)
 
 Files: `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
 

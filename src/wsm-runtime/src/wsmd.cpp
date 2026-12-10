@@ -680,9 +680,31 @@ int main() {
             return 1;
         }
     }
-    const std::string ui_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-manager\\index.html")
-        ? (wsm_root + "\\src\\wsm-manager")
-        : (wsm_root + "\\ui");
+    // WSM+ the page belongs to this build, not to the runtime folder: Settings can point WSM+ at
+    // another WSM installation (Existing macOS runtime), and that one's ui\ holds an older page.
+    // So look next to the program first (bin\..\ui when installed, up the tree in a source build),
+    // then in the runtime root.
+    auto page_in = [](const std::string& dir) {
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::exists(dir + "\\index.html", ec) || ec) return std::string();
+        return dir;
+    };
+    std::string ui_dir;
+    {
+        wchar_t exe_path[32768]{};
+        if (GetModuleFileNameW(nullptr, exe_path, 32768) > 0) {
+            std::filesystem::path p = std::filesystem::path(exe_path).parent_path();
+            for (int up = 0; up < 7 && ui_dir.empty(); ++up) {
+                ui_dir = page_in((p / "ui").string());
+                if (ui_dir.empty()) ui_dir = page_in((p / "src" / "wsm-manager").string());
+                if (!p.has_parent_path() || p == p.parent_path()) break;
+                p = p.parent_path();
+            }
+        }
+    }
+    if (ui_dir.empty()) ui_dir = page_in(wsm_root + "\\src\\wsm-manager");
+    if (ui_dir.empty()) ui_dir = page_in(wsm_root + "\\ui");
+    if (ui_dir.empty()) ui_dir = wsm_root + "\\ui";
 
     wsm::core::VmManager vm;
     wsm::core::VmConfig vm_cfg;

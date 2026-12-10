@@ -47,12 +47,39 @@ std::string from_wide(const std::wstring& w) {
     return out;
 }
 
-// A WSM program folder: the runtime owner WSM runs (cache\cargo\bin\reims-ctl.exe), or WSM's own
-// programs. Without one of these WSM+ can look at a macOS disk but cannot start it.
-bool has_wsm_tools(const fs::path& root) {
+// What actually starts macOS: reims-ctl (it builds the QEMU command line) and the QEMU build it
+// runs. A macOS disk without them cannot be started, and neither can a copy of wsmd.exe alone.
+bool has_runtime_owner(const fs::path& root) {
     std::error_code ec;
-    if (fs::exists(root / "cache" / "cargo" / "bin" / "reims-ctl.exe", ec) && !ec) return true;
+    return fs::exists(root / "cache" / "cargo" / "bin" / "reims-ctl.exe", ec) && !ec;
+}
+
+bool has_qemu(const fs::path& root) {
+    std::error_code ec;
+    return fs::exists(root / "runtime" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64.exe", ec) && !ec;
+}
+
+bool has_wsm_programs(const fs::path& root) {
+    std::error_code ec;
     return fs::exists(root / "bin" / "wsmd.exe", ec) && !ec;
+}
+
+// A folder WSM+ can start macOS from: the runtime owner and its QEMU are both there.
+bool has_engine(const fs::path& root) { return has_runtime_owner(root) && has_qemu(root); }
+
+// Why a folder cannot be used, in the words of what is missing.
+std::string missing_engine(const fs::path& root) {
+    std::error_code ec;
+    if (has_runtime_owner(root) && !has_qemu(root))
+        return "That folder has the program that starts macOS, but not the macOS engine (QEMU): "
+               "runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe is missing. Copy WSM's "
+               "runtime\\reims-ctl\\qemu folder here, or choose the WSM installation folder.";
+    if (has_wsm_programs(root) || fs::exists(root / "runtime" / "reims-ctl", ec))
+        return "That folder has WSM's files, but not the program that starts macOS: "
+               "cache\\cargo\\bin\\reims-ctl.exe is missing. Copy WSM's cache folder here (a copy of "
+               "bin\\wsmd.exe alone does not do it), or choose the WSM installation folder.";
+    return "That folder holds no WSM installation. Choose the WSM folder, the one with "
+           "cache\\cargo\\bin\\reims-ctl.exe and runtime\\reims-ctl\\qemu.";
 }
 
 // The runtime definition: runtime\reims-ctl\vms\<vm>\vm.toml, for any runtime folder name.
@@ -151,23 +178,17 @@ RuntimeLocation describe_runtime(const std::string& root) {
     if (r.root.empty()) { r.problem = "No WSM folder was chosen."; return r; }
     std::error_code ec;
     // A person can pick <WSM folder>\runtime by mistake: the WSM folder is its parent. Only when
-    // that parent really is a WSM folder, so a storage folder (vms, installers, tmp) is unchanged.
-    if (!has_wsm_tools(r.root) && fs::path(r.root).filename() == "runtime" &&
-        has_wsm_tools(fs::path(r.root).parent_path())) {
+    // that parent really has the engine, so a storage folder (vms, installers, tmp) is unchanged.
+    if (!has_engine(r.root) && fs::path(r.root).filename() == "runtime" &&
+        has_engine(fs::path(r.root).parent_path())) {
         r.root = fs::path(r.root).parent_path().string();
     }
-    r.wsm_folder = has_wsm_tools(r.root);
+    r.wsm_folder = has_engine(r.root);
     std::string vm_dir;
     r.installed = has_runtime(r.root, &vm_dir);
     r.vm_dir = vm_dir;
-    if (r.installed && !r.wsm_folder) {
-        r.problem = "That folder holds macOS, but not WSM's programs: it needs cache\\cargo\\bin\\reims-ctl.exe. "
-                    "Choose the WSM folder, the one that also holds bin and cache.";
-        return r;
-    }
     if (!r.wsm_folder) {
-        r.problem = "That folder holds no WSM installation. Choose the WSM folder, the one with "
-                    "bin\\wsmd.exe and cache\\cargo\\bin\\reims-ctl.exe.";
+        r.problem = missing_engine(r.root);
         return r;
     }
     if (!r.installed) {

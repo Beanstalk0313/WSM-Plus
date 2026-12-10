@@ -115,8 +115,8 @@ const VIEWS = {
     // copy, a moved runtime, or an install WSM+ does not know about).
     const hint = document.createElement("p");
     hint.className = "fine";
-    hint.textContent = "Choose the WSM folder itself: the one that holds cache\\cargo\\bin\\reims-ctl.exe " +
-      "and bin\\wsmd.exe, next to a runtime folder. A default WSM install is " +
+    hint.textContent = "Choose the WSM folder itself: the one that holds cache\\cargo\\bin\\reims-ctl.exe, " +
+      "runtime\\reims-ctl\\qemu and bin\\wsmd.exe. A default WSM install is " +
       "C:\\Users\\<you>\\AppData\\Local\\Programs\\WSM. Picking that folder's runtime folder works too.";
     pane.appendChild(hint);
     const picker = document.createElement("div");

@@ -63,10 +63,12 @@ Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtim
     never sees "that folder" for a folder they did not choose.
   - `describe_runtime(root)`: a macOS runtime is installed when
     `<root>\runtime\reims-ctl\vms\<vm>\vm.toml` exists (any runtime folder name). A folder is a
-    **WSM folder** when it has the runtime owner (`cache\cargo\bin\reims-ctl.exe`) or WSM's own
-    programs (`bin\wsmd.exe`): only then can anything be started there. Picking
-    `<WSM folder>\runtime` is corrected to its parent when the parent is a WSM folder. macOS
-    without the programs is refused, with the reason. Also reports whether a runtime is running
+    **WSM folder** only when it has **both** parts that start macOS:
+    `cache\cargo\bin\reims-ctl.exe` and
+    `runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe`. A macOS disk without them cannot
+    be started, so such a folder is refused, and `missing_engine()` names the part that is absent
+    (a copy of `bin\wsmd.exe` alone is not enough). Picking `<WSM folder>\runtime` is corrected to
+    its parent when the parent has the engine. Also reports whether a runtime is running
     (`qemu.pid` or `qmp.sock`).
   - `locate_existing_runtime()`: the first installed runtime in a WSM folder; with none, the first
     WSM folder (so setup can run with that folder's tools); with neither, a message that names no

@@ -38,6 +38,13 @@ RuntimeLocation locate_existing_runtime();
 // Makes the runtime in `root` WSM+'s runtime. Fails when that folder holds no runtime.
 bool adopt_runtime_root(const std::string& root, std::string& err);
 
+// Fixes the parts of a copied or moved WSM folder that still name their old place. reims-ctl keeps
+// each runtime's folder as a full path in runtime\config\reims-ctl\vms.toml, so after a copy to
+// another drive it calls the runtime "broken" and macOS does not start. This points it at the
+// folder the runtime now sits in, and creates <root>\logs (the daemon's log folder). Returns a line
+// to log when something had to change, or an empty string when the folder was already right.
+std::string repair_runtime_folder(const std::string& root);
+
 // The runtime WSM+ was pointed at, or empty. This is what resolve_wsm_root uses.
 std::string adopted_runtime_root();
 

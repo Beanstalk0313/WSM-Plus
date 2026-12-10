@@ -73,8 +73,15 @@ Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtim
   - `locate_existing_runtime()`: the first installed runtime in a WSM folder; with none, the first
     WSM folder (so setup can run with that folder's tools); with neither, a message that names no
     folder.
-  - `adopt_runtime_root(root, err)`: accepts a WSM folder, then `save_wsmplus_root()`. Nothing is
-    copied, moved or deleted.
+  - `repair_runtime_folder(root)`: reims-ctl keeps each runtime's folder as a **full path** in
+    `runtime\config\reims-ctl\vms.toml`. A WSM folder that was copied or moved to another drive
+    therefore left that entry naming the old folder, and reims-ctl then called the runtime
+    "broken" (`read D:\...\vm.toml: The system cannot find the path specified`) so macOS never
+    started. This writes the folder the runtime now sits in (backup:
+    `vms.toml.wsmplus-before`), and creates `<root>\logs`, the folder the daemon writes
+    `runtime.log` and `window-stream.log` to. Runs at every `wsmd` start and on adoption.
+  - `adopt_runtime_root(root, err)`: accepts a WSM folder, repairs it as above, then
+    `save_wsmplus_root()`. Nothing is copied, moved or deleted.
 - `wsmd.cpp` endpoints (inserted before `/api/settings/resources`):
   - `GET /api/settings/runtime-location` -> current root, whether a runtime is installed, whether
     it was adopted, and the candidate list.

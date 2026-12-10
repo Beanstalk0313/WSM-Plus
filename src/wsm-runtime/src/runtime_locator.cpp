@@ -6,6 +6,7 @@
 
 #include <cctype>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -110,6 +111,67 @@ void add_candidate(std::vector<std::string>& roots, std::vector<std::string>& se
     if (!fs::is_directory(root, ec) || ec) return;   // an empty or disconnected drive costs nothing
     seen.push_back(key);
     roots.push_back(root);
+}
+
+// Lower case, '/' as '\\', no trailing separators: two ways of writing one folder compare equal.
+std::string normalised_path(std::string s) {
+    for (auto& c : s) {
+        if (c == '/') c = '\\';
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    while (!s.empty() && s.back() == '\\') s.pop_back();
+    return s;
+}
+
+// reims-ctl's registry of runtimes. Each entry is `name = "x"` and `dir = '<full path>'`, and the
+// path is where the runtime was when reims-ctl last wrote it: a copied or moved folder leaves it
+// pointing at a folder that is gone, and every start then fails with "broken".
+std::string repair_reims_registry(const fs::path& root) {
+    const fs::path file = root / "runtime" / "config" / "reims-ctl" / "vms.toml";
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec) || ec) return {};
+    std::string text;
+    {
+        std::ifstream in(file, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    std::string out, vm_name, moved;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t end = text.find('\n', pos);
+        const bool last = end == std::string::npos;
+        std::string line = text.substr(pos, last ? std::string::npos : end - pos);
+        pos = last ? text.size() : end + 1;
+        const std::string ending = (!line.empty() && line.back() == '\r') ? "\r\n" : "\n";
+        if (ending == "\r\n") line.pop_back();
+        const auto eq = line.find('=');
+        if (eq != std::string::npos) {
+            std::string key = line.substr(0, eq);
+            key.erase(0, key.find_first_not_of(" \t"));
+            key.erase(key.find_last_not_of(" \t") + 1);
+            const std::string value = trimmed(line.substr(eq + 1));
+            if (key == "name") vm_name = value;
+            else if (key == "dir" && !vm_name.empty()) {
+                const fs::path here = root / "runtime" / "reims-ctl" / "vms" / vm_name;
+                if (fs::exists(here / "vm.toml", ec) && !ec &&
+                    normalised_path(value) != normalised_path(here.string())) {
+                    const size_t first = line.find_first_not_of(" \t");
+                    const std::string indent = first == std::string::npos ? std::string() : line.substr(0, first);
+                    if (moved.empty()) moved = "reims-ctl knew this runtime as " + value + "; it is now " + here.string() + "\n";
+                    line = indent + "dir = '" + here.string() + "'";
+                }
+            }
+        }
+        out += line + ending;
+    }
+    if (moved.empty()) return {};
+    // Keep the old file once, so the change can be seen and undone.
+    const fs::path backup = file.string() + ".wsmplus-before";
+    if (!fs::exists(backup, ec)) fs::copy_file(file, backup, ec);
+    std::ofstream write(file, std::ios::binary | std::ios::trunc);
+    write << out;
+    write.close();
+    return moved;
 }
 
 // WSM's uninstall entry: InstallLocation names the folder setup installed into.
@@ -222,10 +284,19 @@ RuntimeLocation locate_existing_runtime() {
     return none;
 }
 
+std::string repair_runtime_folder(const std::string& root) {
+    std::error_code ec;
+    fs::create_directories(fs::path(root) / "logs", ec);   // runtime.log, window-stream.log
+    return repair_reims_registry(root);
+}
+
 bool adopt_runtime_root(const std::string& root, std::string& err) {
     const auto location = describe_runtime(root);
     // The tools decide: without reims-ctl (or WSM's programs) nothing can be started there.
     if (!location.wsm_folder) { err = location.problem; return false; }
+    // A folder that was copied or moved carries the old place in reims-ctl's registry: point it at
+    // this one now, so macOS starts without the user editing files by hand.
+    repair_runtime_folder(location.root);
     if (!wsm::core::save_wsmplus_root(location.root)) {
         err = "WSM+ couldn't save the runtime location.";
         return false;

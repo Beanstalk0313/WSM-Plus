@@ -663,6 +663,14 @@ int main() {
     // A storage link whose folder is gone made every later filesystem call throw, and wsmd ended
     // at each start (#148). Repair it before anything else touches those folders.
     const std::string storage_notice = wsm::runtime::repair_runtime_storage(wsm_root);
+    // A runtime folder that was copied or moved is named by its old path in reims-ctl's registry; it
+    // then reports the runtime as "broken" and macOS never starts. Fix it before anything starts.
+    const std::string moved_notice = wsm::runtime::repair_runtime_folder(wsm_root);
+    if (!moved_notice.empty()) {
+        std::error_code nec;
+        std::filesystem::create_directories(std::filesystem::path(wsm_root) / "logs", nec);
+        std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << moved_notice;
+    }
     if (!storage_notice.empty()) {
         std::error_code lec;
         std::filesystem::create_directories(std::filesystem::path(wsm_root) / "logs", lec);

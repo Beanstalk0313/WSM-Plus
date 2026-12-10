@@ -63,13 +63,16 @@ Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtim
     never sees "that folder" for a folder they did not choose.
   - `describe_runtime(root)`: a macOS runtime is installed when
     `<root>\runtime\reims-ctl\vms\<vm>\vm.toml` exists (any runtime folder name). A folder is a
-    **WSM folder** when it has `runtime\reims-ctl`, `cache\cargo\bin\reims-ctl.exe` or
-    `bin\wsmd.exe`: WSM is installed there, with or without macOS. Also reports whether a runtime
-    is running (`qemu.pid` or `qmp.sock`).
-  - `locate_existing_runtime()`: the first installed runtime; with none, the first WSM folder (so
-    setup can run with that folder's tools); with neither, a message that names no folder.
-  - `adopt_runtime_root(root, err)`: accepts an installed runtime or a WSM folder, then
-    `save_wsmplus_root()`. Nothing is copied, moved or deleted.
+    **WSM folder** when it has the runtime owner (`cache\cargo\bin\reims-ctl.exe`) or WSM's own
+    programs (`bin\wsmd.exe`): only then can anything be started there. Picking
+    `<WSM folder>\runtime` is corrected to its parent when the parent is a WSM folder. macOS
+    without the programs is refused, with the reason. Also reports whether a runtime is running
+    (`qemu.pid` or `qmp.sock`).
+  - `locate_existing_runtime()`: the first installed runtime in a WSM folder; with none, the first
+    WSM folder (so setup can run with that folder's tools); with neither, a message that names no
+    folder.
+  - `adopt_runtime_root(root, err)`: accepts a WSM folder, then `save_wsmplus_root()`. Nothing is
+    copied, moved or deleted.
 - `wsmd.cpp` endpoints (inserted before `/api/settings/resources`):
   - `GET /api/settings/runtime-location` -> current root, whether a runtime is installed, whether
     it was adopted, and the candidate list.

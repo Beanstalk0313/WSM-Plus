@@ -47,6 +47,14 @@ std::string from_wide(const std::wstring& w) {
     return out;
 }
 
+// A WSM program folder: the runtime owner WSM runs (cache\cargo\bin\reims-ctl.exe), or WSM's own
+// programs. Without one of these WSM+ can look at a macOS disk but cannot start it.
+bool has_wsm_tools(const fs::path& root) {
+    std::error_code ec;
+    if (fs::exists(root / "cache" / "cargo" / "bin" / "reims-ctl.exe", ec) && !ec) return true;
+    return fs::exists(root / "bin" / "wsmd.exe", ec) && !ec;
+}
+
 // The runtime definition: runtime\reims-ctl\vms\<vm>\vm.toml, for any runtime folder name.
 bool has_runtime(const fs::path& root, std::string* vm_dir_out) {
     std::error_code ec;
@@ -142,15 +150,24 @@ RuntimeLocation describe_runtime(const std::string& root) {
     r.root = trimmed(root);
     if (r.root.empty()) { r.problem = "No WSM folder was chosen."; return r; }
     std::error_code ec;
-    // The tools a WSM folder has: the runtime owner, QEMU, or the programs themselves.
-    r.wsm_folder = fs::exists(fs::path(r.root) / "runtime" / "reims-ctl", ec) && !ec;
-    if (!r.wsm_folder) r.wsm_folder = fs::exists(fs::path(r.root) / "cache" / "cargo" / "bin" / "reims-ctl.exe", ec) && !ec;
-    if (!r.wsm_folder) r.wsm_folder = fs::exists(fs::path(r.root) / "bin" / "wsmd.exe", ec) && !ec;
+    // A person can pick <WSM folder>\runtime by mistake: the WSM folder is its parent. Only when
+    // that parent really is a WSM folder, so a storage folder (vms, installers, tmp) is unchanged.
+    if (!has_wsm_tools(r.root) && fs::path(r.root).filename() == "runtime" &&
+        has_wsm_tools(fs::path(r.root).parent_path())) {
+        r.root = fs::path(r.root).parent_path().string();
+    }
+    r.wsm_folder = has_wsm_tools(r.root);
     std::string vm_dir;
     r.installed = has_runtime(r.root, &vm_dir);
     r.vm_dir = vm_dir;
-    if (!r.installed && !r.wsm_folder) {
-        r.problem = "That folder holds no WSM installation.";
+    if (r.installed && !r.wsm_folder) {
+        r.problem = "That folder holds macOS, but not WSM's programs: it needs cache\\cargo\\bin\\reims-ctl.exe. "
+                    "Choose the WSM folder, the one that also holds bin and cache.";
+        return r;
+    }
+    if (!r.wsm_folder) {
+        r.problem = "That folder holds no WSM installation. Choose the WSM folder, the one with "
+                    "bin\\wsmd.exe and cache\\cargo\\bin\\reims-ctl.exe.";
         return r;
     }
     if (!r.installed) {
@@ -167,7 +184,7 @@ RuntimeLocation locate_existing_runtime() {
     RuntimeLocation program_folder;   // a WSM folder whose macOS was never set up
     for (const auto& root : roots) {
         auto location = describe_runtime(root);
-        if (location.installed) {
+        if (location.installed && location.wsm_folder) {
             location.problem.clear();
             return location;
         }
@@ -186,7 +203,8 @@ RuntimeLocation locate_existing_runtime() {
 
 bool adopt_runtime_root(const std::string& root, std::string& err) {
     const auto location = describe_runtime(root);
-    if (!location.installed && !location.wsm_folder) { err = location.problem; return false; }
+    // The tools decide: without reims-ctl (or WSM's programs) nothing can be started there.
+    if (!location.wsm_folder) { err = location.problem; return false; }
     if (!wsm::core::save_wsmplus_root(location.root)) {
         err = "WSM+ couldn't save the runtime location.";
         return false;

@@ -78,7 +78,21 @@ Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtim
 - The setup wizard (`src/wsm-manager/setup.js`, step 2 "Runtime") adds the button **Use the WSM
   runtime already on this PC** (same `scan` endpoint) and a text field with **Use this folder**,
   which sends the typed folder to the same endpoint. A folder WSM+ does not know (portable copy,
-  moved runtime) can be chosen that way.
+  moved runtime) can be chosen that way. A hint above the field says which folder to pick (the
+  one holding `bin\wsmd.exe` or `runtime\reims-ctl`). A folder that WSM+ cannot use is refused with
+  the reason. After a folder is accepted, **Continue** is disabled and says **Close WSM+ and open it
+  again**, because the running `wsmd` keeps the root it started with; going on would run setup in
+  the old folder.
+
+### 6. The setup plan reports the real free space
+
+File: `src/wsm-runtime/src/provisioner.cpp`
+
+`plan()` measured free space with `GetDiskFreeSpaceExW(<root>\runtime\reims-ctl)`. That folder does
+not exist before the first setup, and the call fails on a missing path, so the plan showed **0 GB
+free** on a drive with a terabyte of room. New helper `free_bytes_at()` walks up to the nearest
+folder that exists and measures that drive; `runtime_free_bytes()` uses it too, and still reports
+"unknown" instead of "full" when the drive cannot be measured.
 
 ### 3. Full macOS desktop in one window, windowed or full screen
 

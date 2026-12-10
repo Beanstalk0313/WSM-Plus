@@ -46,6 +46,23 @@ std::string esc(const std::string& s) {
     return o;
 }
 
+// Free bytes on the drive that holds `path`. The folder itself may not exist yet (a source tree
+// has no runtime\reims-ctl), and GetDiskFreeSpaceEx fails on a path that is not there: the setup
+// plan then said "0 GB free" on a drive with a terabyte of room. Walk up to the nearest folder
+// that does exist, then measure.
+uint64_t free_bytes_at(const fs::path& path) {
+    std::error_code ec;
+    fs::path p = fs::absolute(path, ec);
+    for (int up = 0; up < 8 && !p.empty(); ++up) {
+        if (fs::exists(p, ec) && !ec) break;
+        if (!p.has_parent_path() || p == p.parent_path()) break;
+        p = p.parent_path();
+    }
+    ULARGE_INTEGER freeb{};
+    if (GetDiskFreeSpaceExW(p.c_str(), &freeb, nullptr, nullptr)) return freeb.QuadPart;
+    return 0;
+}
+
 // Colour-coded result channel. Recovery has no network and no shared disk, so a command's
 // outcome is reported by painting Terminal's window green (success) or red (failure), which
 // the host reads from a QMP screendump. Robust across fonts, languages and resolutions.
@@ -173,8 +190,7 @@ ProvPlan Provisioner::plan() const {
     p.disk_needed_bytes = (p.reuse_installer ? 0 : 19700000000ull) + 40000000000ull;
     const auto storage = runtime_storage_path(root_);
     p.drive = storage.root_name().string();
-    ULARGE_INTEGER freeb{};
-    if (GetDiskFreeSpaceExW(storage.c_str(), &freeb, nullptr, nullptr)) p.free_bytes = freeb.QuadPart;
+    p.free_bytes = free_bytes_at(storage);
     p.minutes = p.reuse_installer ? 45 : 75;
     p.drive_kind = drive_kind(p.drive);
     if (p.drive_kind == "hdd" || p.drive_kind == "usb") {
@@ -335,12 +351,10 @@ bool Provisioner::recover_paused_setup_vm() {
 
 // Free bytes where the runtime's disk lives (a junction may point at another drive).
 uint64_t Provisioner::runtime_free_bytes() const {
-    ULARGE_INTEGER freeb{};
-    std::wstring dir = fs::path(vm_dir_).wstring();
     std::error_code ec;
-    if (!fs::exists(vm_dir_, ec)) dir = runtime_storage_path(root_).wstring();
-    if (GetDiskFreeSpaceExW(dir.c_str(), &freeb, nullptr, nullptr)) return freeb.QuadPart;
-    return UINT64_MAX;
+    const fs::path dir = fs::exists(vm_dir_, ec) && !ec ? fs::path(vm_dir_) : runtime_storage_path(root_);
+    const uint64_t freeb = free_bytes_at(dir);
+    return freeb ? freeb : UINT64_MAX;   // 0 means the drive could not be measured: don't guess
 }
 
 // Issue #117: setup carried on with a nearly full drive; QEMU then paused the disk (ENOSPC) and

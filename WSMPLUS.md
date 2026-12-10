@@ -1,0 +1,125 @@
+# WSM+ (Windows Subsystem for macOS Plus)
+
+WSM+ is a fork of **WSM** by mxhm11cr. It keeps WSM's engine and adds desktop-level options.
+
+- Upstream: https://github.com/mxhm11cr/WSM
+- Base version: **WSM 0.2.7** (source release `WSM-0.2.7-source.zip`, commit `06f0a5f71a079054ab63daaa3201e6a33c93bef9`)
+- License: **Apache License 2.0** (unchanged; see `LICENSE` and `NOTICE`). Every modified file
+  carries a `WSM+` comment that points here.
+
+This document is the **change list**. It describes every WSM+ change on top of WSM 0.2.7 so the
+same changes can be re-applied to a newer WSM quickly. The same changes are in
+[wsplus/wsplus-0.2.7.patch](wsplus/wsplus-0.2.7.patch), which `git apply` accepts against a
+pristine 0.2.7 tree.
+
+## Updating WSM+ to a newer WSM
+
+1. Download the source zip of the new WSM version and unpack it into an empty folder.
+2. Try the patch first: `git apply -3 wsplus/wsplus-0.2.7.patch`.
+   With `-3` git merges each hunk and leaves only real conflicts.
+3. If a hunk conflicts, open the file at the anchors named in the change list below and make the
+   change by hand. The list gives the function, the constant and the API name for each one.
+4. Build with WSM's own steps (`CMakeLists.txt`, `packaging/build-release.ps1`). WSM+ adds no
+   dependency: only `windows.h`, `shlobj.h` and the standard library are used.
+5. Test the three features (section "Checks after an update").
+
+## Change list: WSM 0.2.7 -> WSM+
+
+### 1. Settings: switch off new Desktop shortcuts and Start menu entries
+
+Files: `src/wsm-runtime/include/wsm/shell_integration.hpp`, `src/wsm-runtime/src/shell_integration.cpp`
+
+- New marker files in `<WSM root>\runtime\config\`:
+  `no-desktop-shortcut` and `no-start-menu-shortcut`. The file exists = that shortcut is off.
+  No file = on, so an existing runtime keeps WSM's behaviour.
+- New functions: `start_menu_shortcuts_enabled()`, `desktop_shortcuts_enabled()`,
+  `set_shortcut_settings(bool start_menu, bool desktop)`.
+- New function `create_app_shortcuts_with(...)` takes both folders and two switches. An empty
+  folder means "do not create that shortcut"; `create_app_shortcuts_in(...)` keeps its old
+  signature and calls it with both switches on (the tests use that one).
+- `create_app_start_menu_shortcut(...)` reads the two switches and passes empty folders for the
+  switched-off shortcut.
+- New helper `ensure_link(...)`: a shortcut that already exists is left alone (the user may have
+  renamed or moved it). A name that belongs to another program is still never touched.
+- Effect: only **new** Mac apps are affected. Existing shortcuts stay until
+  `wsm relink-shortcuts`, which also respects the switches.
+
+### 2. Find and use an already-installed macOS runtime
+
+Files: `src/wsm-core/include/wsm/paths.hpp`, `src/wsm-runtime/include/wsm/runtime_locator.hpp` (new),
+`src/wsm-runtime/src/runtime_locator.cpp` (new), `src/wsm-runtime/CMakeLists.txt`,
+`src/wsm-runtime/src/wsmd.cpp`
+
+- `resolve_wsm_root()` (paths.hpp) has a new step **1b**: it reads
+  `%LOCALAPPDATA%\WSMPlus\root.txt` before WSM's own `%LOCALAPPDATA%\WSM\root.txt`. `%WSM_ROOT%`
+  still wins over both. New helper `save_wsmplus_root()` writes that file.
+- New `runtime_locator.hpp/.cpp`:
+  - `find_runtime_roots()`: candidate WSM roots, in order: the current root, `%WSM_ROOT%`,
+    `%LOCALAPPDATA%\WSMPlus\root.txt`, `%LOCALAPPDATA%\WSM\root.txt`, `%LOCALAPPDATA%\WSM`,
+    `%ProgramFiles%\WSM`, `%ProgramFiles(x86)%\WSM`, `%ProgramData%\WSM`, WSM's uninstall entry
+    (`InstallLocation`), `<folder of the exe>\WSM`, and `<drive>:\WSM` on every drive.
+  - `describe_runtime(root)`: a runtime is installed when
+    `<root>\runtime\reims-ctl\vms\<vm>\vm.toml` exists (any runtime folder name). Also reports
+    whether it is running (`qemu.pid` or `qmp.sock`).
+  - `locate_existing_runtime()`: the first installed one.
+  - `adopt_runtime_root(root, err)`: validates the folder, then `save_wsmplus_root()`. Nothing is
+    copied, moved or deleted.
+- `wsmd.cpp` endpoints (inserted before `/api/settings/resources`):
+  - `GET /api/settings/runtime-location` -> current root, whether a runtime is installed, whether
+    it was adopted, and the candidate list.
+  - `POST /api/settings/runtime-location` with body `scan` (find the first installed runtime) or a
+    folder path (use that one). Answers `restart:true`: `wsmd` keeps the root it started with.
+
+### 3. Full macOS desktop in one window, windowed or full screen
+
+Files: `src/wsm-runtime/include/wsm/window_streamer.hpp`, `src/wsm-runtime/src/window_streamer.cpp`,
+`src/wsm-runtime/src/wsmd.cpp`
+
+The desktop is a **pseudo window** on the streamer's existing pipeline: QEMU's VNC framebuffer,
+screendumps as fallback, and `input-send-event` for input. No new capture path.
+
+- New constant `kDesktopWid = 0xFFFFFF02u` (beside `kMenuBarWid`).
+- New public API: `open_desktop(bool fullscreen, std::string&)`, `close_desktop()`,
+  `desktop_open()`, `desktop_fullscreen()`.
+- `apply_window_list()`: while the desktop is open, the list is replaced by one entry that covers
+  the whole Mac screen. Per-app windows are therefore not shown beside the desktop; their Mac
+  windows show inside it.
+- `sync_host_window()`: creates the desktop window at the top left with the size of the Mac screen
+  (points; the compositor applies the UI scale) and asks for full screen when asked.
+- `hit_caption()`: returns 0 for the desktop, so every point goes to macOS (no Windows drag area
+  over the Mac menu bar).
+- `on_mouse_button()`, `on_scroll()`: no window-raise for the desktop.
+- `on_window_action()`: Windows' close button closes the desktop, not macOS.
+- `fit_offscreen_windows()`: skips the desktop window.
+- `wsmd.cpp` endpoints:
+  - `GET /api/desktop` -> `{"open":bool,"fullscreen":bool}`
+  - `POST /api/desktop/open` with body `windowed` or `fullscreen` (wakes the runtime first)
+  - `POST /api/desktop/close`
+
+### 4. Manager interface (the settings panel)
+
+Files: `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
+
+- Runtime group, after "Start menu folder": **Desktop shortcut** (`#desktop-shortcut-toggle`) and
+  **Start menu entry** (`#start-menu-shortcut-toggle`) switches, plus **Mac desktop** with
+  `#desktop-windowed`, `#desktop-fullscreen` and `#desktop-close`, plus **Existing macOS runtime**
+  with `#runtime-location-find` and the note `#runtime-location-note`.
+- `app.js`: `refreshShortcutSettings()`, the two toggle handlers, `refreshDesktop()`,
+  `openDesktop()`, `refreshRuntimeLocation()` and the Find handler. `setSettings(true)` refreshes
+  all three new groups.
+
+## Checks after an update
+
+1. Settings shows both switches. A new Mac app gets only the shortcut that is on.
+2. **Find** in Settings shows the runtime WSM+ uses; on a PC with WSM already installed it reports
+   that runtime instead of asking for setup.
+3. **Mac desktop > Windowed** shows the whole macOS screen with menu bar and Dock. F11 (or the
+   window's green button) goes full screen, Escape comes back. **Close** returns to per-app windows.
+4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
+
+## Known limits of this first build
+
+- The desktop window shows what the Mac screen shows. Windows of Mac apps are streamed session-wide
+  and appear inside it, but they are not separate Windows windows while the desktop is open.
+- Changing the runtime location needs a restart of WSM+ (the daemon keeps its own root).
+- Nothing here was built or run yet: this tree is source only, for a Windows build.

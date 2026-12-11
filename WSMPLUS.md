@@ -171,9 +171,12 @@ Windows screen instead: the "hybrid" look, with the Mac menus one click away abo
 - `WindowStreamer::set_pinned_menubar()` writes `runtime\config\mac-menu-bar`; the constructor
   reads it, so the setting survives a restart of WSM+.
 - `menubar_loop()`: with the switch on, the app is the focused WSM window, or the app whose bar is
-  already up, or the frontmost Mac app. The bar is placed at `SPI_GETWORKAREA` top (so a taskbar at
-  the top stays usable), its width is the screen width at most, and it stays up. The menu windows
-  (`menubar_child`) follow it, so a click opens the real Mac menu under it.
+  already up, or the frontmost Mac app. The bar is the whole Mac bar: `show_bar()` is given crop
+  x 0 in pinned mode, so the picture runs from the Apple menu to the status icons. It is placed at
+  `SPI_GETWORKAREA` top (so a taskbar at the top stays usable), as wide as the Windows screen in
+  points (`(wa.right - wa.left) / ui_scale`, at most `screen_w_`, so it fills the screen at any
+  scaling), and it stays up. The menu windows (`menubar_child`) follow it, so a click opens the
+  real Mac menu under it. On hover the bar is still the app's menus only.
 - It hides while the Mac desktop window is open, because that window already shows the real bar.
 - `wsmd.cpp`: `GET` and `POST /api/settings/mac-menu-bar` (`on` / `off`, JSON `enabled`).
 - Manager: **Mac menu bar at the top** row (`#mac-menu-bar-toggle`), `refreshMacMenuBar()`.
@@ -204,9 +207,9 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
    goes full screen, Escape comes back. **Close** returns to per-app windows.
 5. **Hide the Windows taskbar** turns Windows' own auto-hide on and off. The switch shows Windows'
    real state, so it also follows a change made in Windows' taskbar settings.
-6. **Mac menu bar at the top**: with it on, the Mac menu bar of the frontmost Mac app sits at the
-   top of the screen above Windows apps. A click opens the real Mac menu. Only the app's menus are
-   shown, not the Apple menu or the status icons.
+6. **Mac menu bar at the top**: with it on, the whole Mac menu bar of the frontmost Mac app spans
+   the top of the screen above Windows apps, from the Apple menu to the status icons. A click opens
+   the real Mac menu. The right end can be cut short when Windows' scaling is not 100 %.
 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
 
 ## Known limits of this first build

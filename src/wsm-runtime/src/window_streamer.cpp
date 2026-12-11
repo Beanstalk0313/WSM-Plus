@@ -2175,18 +2175,19 @@ void WindowStreamer::menubar_loop() {
         if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ ||
             desktop_open_.load()) { hide(); continue; }
         const GuestWin& g = it->second;
-        // One place that puts the bar up: the hover strip and the pinned bar use it.
-        auto show_bar = [&](const std::pair<int, int>& off, int bar_width) {
+        // One place that puts the bar up: the hover strip and the pinned bar use it. crop_x is the
+        // runtime x the picture starts at: the app's menus on hover, the whole bar when pinned.
+        auto show_bar = [&](const std::pair<int, int>& off, int crop_x, int bar_width) {
             auto bar_w = wins_.find(kMenuBarWid);
             const bool changed = bar_w == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != off ||
-                                 bar_w->second.x != menubar_x0_ || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
+                                 bar_w->second.x != crop_x || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
             if (!changed) return;
             if (menubar_pid_ != g.pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
             menubar_pid_ = g.pid;
             menubar_off_ = off;
             GuestWin& b = wins_[kMenuBarWid];
             b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
-            b.x = menubar_x0_; b.y = 0; b.w = bar_width; b.h = menubar_h_;
+            b.x = crop_x; b.y = 0; b.w = bar_width; b.h = menubar_h_;
             b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
             b.changed_ms = 0; b.last_hash = 0;
             sync_host_window(b);
@@ -2195,10 +2196,12 @@ void WindowStreamer::menubar_loop() {
         if (menubar_pinned_.load()) {
             // The bar sits at the top edge of the Windows screen, in front of other windows, as on
             // a Mac: the menu of the frontmost Mac app is one click away from any Windows app.
+            // The whole Mac bar, from the Apple menu to the status icons, edge to edge of the
+            // Windows screen: the picture starts at runtime x 0, so clicks land where they look.
             const int pin_y = static_cast<int>(std::lround(wa.top / k));
             const int pin_x = static_cast<int>(std::lround(wa.left / k));
-            const int pin_w = std::min(menubar_x1_ - menubar_x0_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
-            if (pin_w > 0) show_bar({pin_x - menubar_x0_, pin_y}, pin_w);
+            const int pin_w = std::min(screen_w_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
+            if (pin_w > 0 && menubar_h_ > 0) show_bar({pin_x, pin_y}, 0, pin_w);
             continue;
         }
         // The app window as it is on the Windows desktop (wherever the user dragged it).
@@ -2232,7 +2235,7 @@ void WindowStreamer::menubar_loop() {
         if (over_zone || menus_open || t - menubar_click_ms_.load() < 600) hover_until = t + 250;
         if (t > hover_until) { hide(); continue; }
         // Show, or follow the window / the app's menus.
-        show_bar({bar_x - menubar_x0_, bar_y}, width);
+        show_bar({bar_x - menubar_x0_, bar_y}, menubar_x0_, width);
     }
 }
 

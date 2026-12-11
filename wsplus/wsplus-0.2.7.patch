@@ -8761,3 +8761,254 @@ index 3c4c124..adc3b00 100644
          } else if (method == "GET" && path == "/api/settings/runtime-location") {
              // WSM+: the runtime WSM+ runs on, and every WSM installation found on this PC.
              const auto found = wsm::runtime::locate_existing_runtime();
+
+diff --git a/WSMPLUS.md b/WSMPLUS.md
+index 60a9099..3f5e1c7 100644
+--- a/WSMPLUS.md
++++ b/WSMPLUS.md
+@@ -153,13 +153,32 @@ Files: `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
+ - Runtime group, after "Start menu folder": **Desktop shortcut** (`#desktop-shortcut-toggle`) and
+   **Start menu entry** (`#start-menu-shortcut-toggle`) switches, plus **Mac desktop** with
+   `#desktop-windowed`, `#desktop-fullscreen` and `#desktop-close`, **Hide the Windows taskbar**
+-  (`#windows-taskbar-toggle`), plus **Existing macOS runtime** with `#runtime-location-find` and
+-  the note `#runtime-location-note`.
++  (`#windows-taskbar-toggle`), **Mac menu bar at the top** (`#mac-menu-bar-toggle`), plus
++  **Existing macOS runtime** with `#runtime-location-find` and the note `#runtime-location-note`.
+ - `app.js`: `refreshShortcutSettings()`, the two toggle handlers, `refreshDesktop()`,
+   `openDesktop()`, `refreshRuntimeLocation()` and the Find handler. `setSettings(true)` refreshes
+   all three new groups.
+ 
+-### 7. Desktop picture left to the user, and a Windows taskbar switch
++### 7. Pinned Mac menu bar at the top of the screen
++
++Files: `src/wsm-runtime/include/wsm/window_streamer.hpp`, `src/wsm-runtime/src/window_streamer.cpp`,
++`src/wsm-runtime/src/wsmd.cpp`, `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
++
++WSM shows an app's menu bar only while the mouse is in the strip above that app's window
++(`menubar_loop`, issue #141 logic). WSM+ adds a switch that keeps the bar at the top edge of the
++Windows screen instead: the "hybrid" look, with the Mac menus one click away above any window.
++
++- `WindowStreamer::set_pinned_menubar()` writes `runtime\config\mac-menu-bar`; the constructor
++  reads it, so the setting survives a restart of WSM+.
++- `menubar_loop()`: with the switch on, the app is the focused WSM window, or the app whose bar is
++  already up, or the frontmost Mac app. The bar is placed at `SPI_GETWORKAREA` top (so a taskbar at
++  the top stays usable), its width is the screen width at most, and it stays up. The menu windows
++  (`menubar_child`) follow it, so a click opens the real Mac menu under it.
++- It hides while the Mac desktop window is open, because that window already shows the real bar.
++- `wsmd.cpp`: `GET` and `POST /api/settings/mac-menu-bar` (`on` / `off`, JSON `enabled`).
++- Manager: **Mac menu bar at the top** row (`#mac-menu-bar-toggle`), `refreshMacMenuBar()`.
++
++### 8. Desktop picture left to the user, and a Windows taskbar switch
+ 
+ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_integration.cpp`,
+ `src/wsm-runtime/src/wsmd.cpp`, `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
+@@ -185,6 +204,9 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
+    goes full screen, Escape comes back. **Close** returns to per-app windows.
+ 5. **Hide the Windows taskbar** turns Windows' own auto-hide on and off. The switch shows Windows'
+    real state, so it also follows a change made in Windows' taskbar settings.
++6. **Mac menu bar at the top**: with it on, the Mac menu bar of the frontmost Mac app sits at the
++   top of the screen above Windows apps. A click opens the real Mac menu. Only the app's menus are
++   shown, not the Apple menu or the status icons.
+ 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
+ 
+ ## Known limits of this first build
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index 5630c6d..a4d618c 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -479,7 +479,7 @@ function setSettings(open) {
+   $("settings").setAttribute("aria-hidden", String(!open));
+   $("scrim").hidden = !open;
+   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
+-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshWindowsTaskbar(); refreshRuntimeLocation(); refreshDesktop(); }
++  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshWindowsTaskbar(); refreshMacMenuBar(); refreshRuntimeLocation(); refreshDesktop(); }
+   else {
+     $("runtime-password").value = ""; $("runtime-password").type = "password";
+     $("show-runtime-password").textContent = "Show";
+@@ -766,6 +766,25 @@ $("windows-taskbar-toggle").onclick = async () => {
+   refreshWindowsTaskbar();
+ };
+ 
++// ---------- WSM+: Mac menu bar pinned to the top of the screen ----------
++async function refreshMacMenuBar() {
++  let r;
++  try { r = await api("/api/settings/mac-menu-bar"); } catch { return; }
++  const b = $("mac-menu-bar-toggle");
++  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
++}
++$("mac-menu-bar-toggle").onclick = async () => {
++  const b = $("mac-menu-bar-toggle"), on = b.getAttribute("aria-pressed") !== "true";
++  b.disabled = true;
++  try {
++    const r = await api("/api/settings/mac-menu-bar", { method: "POST", body: on ? "on" : "off" });
++    if (!r.ok) toast("Couldn't change the setting.", "bad");
++    else toast(on ? "The Mac menu bar now stays at the top of the screen." : "The Mac menu bar shows on hover again.");
++  } catch { toast("Couldn't change the setting.", "bad"); }
++  b.disabled = false;
++  refreshMacMenuBar();
++};
++
+ // ---------- WSM+: full macOS desktop in one window ----------
+ async function refreshDesktop() {
+   let d;
+diff --git a/src/wsm-manager/index.html b/src/wsm-manager/index.html
+index ecb496f..aa3c176 100644
+--- a/src/wsm-manager/index.html
++++ b/src/wsm-manager/index.html
+@@ -111,6 +111,10 @@
+             <div><div class="row-title">Hide the Windows taskbar</div><div class="row-sub">Turns on Windows' own "Automatically hide the taskbar", so it slides away while Mac apps are open. Moving the mouse to the bottom of the screen brings it back.</div></div>
+             <button class="btn" id="windows-taskbar-toggle" type="button" aria-pressed="false">Off</button>
+           </div>
++          <div class="row">
++            <div><div class="row-title">Mac menu bar at the top</div><div class="row-sub">Keep the macOS menu bar of the frontmost Mac app at the top edge of the Windows screen, above your other windows, instead of showing it only when the mouse is above a Mac window.</div></div>
++            <button class="btn" id="mac-menu-bar-toggle" type="button" aria-pressed="false">Off</button>
++          </div>
+           <div class="row">
+             <div><div class="row-title">Mac desktop</div><div class="row-sub">Show the whole macOS screen in one window instead of one window per app. Press F11 for full screen and Escape to come back.</div></div>
+             <div>
+diff --git a/src/wsm-runtime/include/wsm/window_streamer.hpp b/src/wsm-runtime/include/wsm/window_streamer.hpp
+index 81bf494..050c952 100644
+--- a/src/wsm-runtime/include/wsm/window_streamer.hpp
++++ b/src/wsm-runtime/include/wsm/window_streamer.hpp
+@@ -69,6 +69,10 @@ public:
+     void mount_share();
+     // Reconnects the window watcher now (after the runtime resumes).
+     void kick();
++    // WSM+: keep the Mac menu bar at the top edge of the Windows screen instead of showing it
++    // on hover above the app window ("hybrid" look). Saved as runtime\config\mac-menu-bar.
++    void set_pinned_menubar(bool on);
++    bool pinned_menubar() const noexcept { return menubar_pinned_.load(); }
+ 
+     bool watching() const noexcept { return watching_.load(); }
+     bool desktop_ready() const noexcept { return watching_ && setup_detection_known_ && !setup_active_; }
+@@ -149,6 +153,7 @@ private:
+     // !app_layer() path treats it as one.
+     static constexpr int kPopupLayer = 101;
+     std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
++    std::atomic<bool> menubar_pinned_{false};    // the bar stays at the top edge of the screen
+     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
+     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
+     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index f91d5af..3b72696 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -276,6 +276,23 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
+     char tmp[MAX_PATH] = {};
+     DWORD n = GetTempPathA(MAX_PATH, tmp);
+     ppm_path_ = (n > 0 && n < MAX_PATH ? std::string(tmp) : root_ + "\\cache\\tmp\\") + "wsm_stream_frame.ppm";
++    // WSM+: the pinned Mac menu bar is a marker file, so it survives a restart of WSM+.
++    std::error_code marker_ec;
++    menubar_pinned_.store(std::filesystem::exists(root_ + "\\runtime\\config\\mac-menu-bar", marker_ec) && !marker_ec);
++}
++
++void WindowStreamer::set_pinned_menubar(bool on) {
++    menubar_pinned_.store(on);
++    const std::string dir = root_ + "\\runtime\\config";
++    const std::string marker = dir + "\\mac-menu-bar";
++    std::error_code ec;
++    if (on) {
++        std::filesystem::create_directories(dir, ec);
++        std::ofstream f(marker, std::ios::trunc);
++        f << "on\n";
++    } else {
++        std::filesystem::remove(marker, ec);
++    }
+ }
+ 
+ WindowStreamer::~WindowStreamer() { stop(); }
+@@ -2139,8 +2156,51 @@ void WindowStreamer::menubar_loop() {
+             menubar_pid_ = 0;
+         };
+         auto it = fid ? wins_.find(static_cast<uint32_t>(fid & 0xFFFFFFFFu)) : wins_.end();
+-        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_) { hide(); continue; }
++        // WSM+ pinned bar: with no focused Windows window of ours, keep the bar of the app it
++        // already shows, or take the frontmost Mac app.
++        if (menubar_pinned_.load() && (it == wins_.end() || !app_layer(it->second.layer))) {
++            if (menubar_pid_ != 0) {
++                for (auto w = wins_.begin(); w != wins_.end(); ++w)
++                    if (w->first != kMenuBarWid && w->first != kDesktopWid && w->second.pid == menubar_pid_ &&
++                        app_layer(w->second.layer)) { it = w; break; }
++            }
++            if (it == wins_.end() || !app_layer(it->second.layer)) {
++                for (auto w = wins_.begin(); w != wins_.end(); ++w) {
++                    if (w->first == kMenuBarWid || w->first == kDesktopWid || w->second.pid == 0 ||
++                        !app_layer(w->second.layer)) continue;
++                    if (it == wins_.end() || w->second.z > it->second.z) it = w;
++                }
++            }
++        }
++        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ ||
++            desktop_open_.load()) { hide(); continue; }
+         const GuestWin& g = it->second;
++        // One place that puts the bar up: the hover strip and the pinned bar use it.
++        auto show_bar = [&](const std::pair<int, int>& off, int bar_width) {
++            auto bar_w = wins_.find(kMenuBarWid);
++            const bool changed = bar_w == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != off ||
++                                 bar_w->second.x != menubar_x0_ || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
++            if (!changed) return;
++            if (menubar_pid_ != g.pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
++            menubar_pid_ = g.pid;
++            menubar_off_ = off;
++            GuestWin& b = wins_[kMenuBarWid];
++            b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
++            b.x = menubar_x0_; b.y = 0; b.w = bar_width; b.h = menubar_h_;
++            b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
++            b.changed_ms = 0; b.last_hash = 0;
++            sync_host_window(b);
++            for (auto& [wid, w] : wins_) if (w.menubar_child) sync_host_window(w);
++        };
++        if (menubar_pinned_.load()) {
++            // The bar sits at the top edge of the Windows screen, in front of other windows, as on
++            // a Mac: the menu of the frontmost Mac app is one click away from any Windows app.
++            const int pin_y = static_cast<int>(std::lround(wa.top / k));
++            const int pin_x = static_cast<int>(std::lround(wa.left / k));
++            const int pin_w = std::min(menubar_x1_ - menubar_x0_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
++            if (pin_w > 0) show_bar({pin_x - menubar_x0_, pin_y}, pin_w);
++            continue;
++        }
+         // The app window as it is on the Windows desktop (wherever the user dragged it).
+         if (!have_rect) { hide(); continue; }
+         const int bar_h_px = static_cast<int>(std::lround(menubar_h_ * k));
+@@ -2172,21 +2232,7 @@ void WindowStreamer::menubar_loop() {
+         if (over_zone || menus_open || t - menubar_click_ms_.load() < 600) hover_until = t + 250;
+         if (t > hover_until) { hide(); continue; }
+         // Show, or follow the window / the app's menus.
+-        const std::pair<int, int> want_off{bar_x - menubar_x0_, bar_y};
+-        auto bar = wins_.find(kMenuBarWid);
+-        const bool changed = bar == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != want_off ||
+-                             bar->second.x != menubar_x0_ || bar->second.w != width || bar->second.h != menubar_h_;
+-        if (!changed) continue;
+-        if (menubar_pid_ != g.pid && shown) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
+-        menubar_pid_ = g.pid;
+-        menubar_off_ = want_off;
+-        GuestWin& b = wins_[kMenuBarWid];
+-        b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
+-        b.x = menubar_x0_; b.y = 0; b.w = width; b.h = menubar_h_;
+-        b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
+-        b.changed_ms = 0; b.last_hash = 0;
+-        sync_host_window(b);
+-        for (auto& [wid, w] : wins_) if (w.menubar_child) sync_host_window(w);
++        show_bar({bar_x - menubar_x0_, bar_y}, width);
+     }
+ }
+ 
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index adc3b00..73c516a 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -1582,6 +1582,14 @@ int main() {
+             const bool ok = (value == "on" || value == "off") &&
+                             wsm::runtime::set_windows_taskbar_autohide(value == "on");
+             resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
++        } else if (method == "GET" && path == "/api/settings/mac-menu-bar") {
++            resp = http_response(200, "OK", std::string("{\"enabled\":") +
++                                 (streamer.pinned_menubar() ? "true" : "false") + "}");
++        } else if (method == "POST" && path == "/api/settings/mac-menu-bar") {
++            // WSM+: the Mac menu bar stays at the top edge of the Windows screen ("hybrid" look).
++            const std::string value = extract_http_body(req);
++            if (value != "on" && value != "off") resp = http_response(400, "Bad Request", "{\"ok\":false}");
++            else { streamer.set_pinned_menubar(value == "on"); resp = http_response(200, "OK", "{\"ok\":true}"); }
+         } else if (method == "GET" && path == "/api/settings/runtime-location") {
+             // WSM+: the runtime WSM+ runs on, and every WSM installation found on this PC.
+             const auto found = wsm::runtime::locate_existing_runtime();

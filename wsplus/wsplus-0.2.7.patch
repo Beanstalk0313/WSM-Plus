@@ -8524,3 +8524,240 @@ index 1747896..3c4c124 100644
      if (!storage_notice.empty()) {
          std::error_code lec;
          std::filesystem::create_directories(std::filesystem::path(wsm_root) / "logs", lec);
+
+diff --git a/WSMPLUS.md b/WSMPLUS.md
+index 38c60f5..60a9099 100644
+--- a/WSMPLUS.md
++++ b/WSMPLUS.md
+@@ -152,19 +152,39 @@ Files: `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
+ 
+ - Runtime group, after "Start menu folder": **Desktop shortcut** (`#desktop-shortcut-toggle`) and
+   **Start menu entry** (`#start-menu-shortcut-toggle`) switches, plus **Mac desktop** with
+-  `#desktop-windowed`, `#desktop-fullscreen` and `#desktop-close`, plus **Existing macOS runtime**
+-  with `#runtime-location-find` and the note `#runtime-location-note`.
++  `#desktop-windowed`, `#desktop-fullscreen` and `#desktop-close`, **Hide the Windows taskbar**
++  (`#windows-taskbar-toggle`), plus **Existing macOS runtime** with `#runtime-location-find` and
++  the note `#runtime-location-note`.
+ - `app.js`: `refreshShortcutSettings()`, the two toggle handlers, `refreshDesktop()`,
+   `openDesktop()`, `refreshRuntimeLocation()` and the Find handler. `setSettings(true)` refreshes
+   all three new groups.
+ 
++### 7. Desktop picture left to the user, and a Windows taskbar switch
++
++Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_integration.cpp`,
++`src/wsm-runtime/src/wsmd.cpp`, `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
++
++- `window_streamer.cpp`: WSM set the runtime's desktop picture to a flat dark image
++  (`~/Library/Application Support/WSM/backdrop.png`) at every session start, so no wallpaper was
++  ever visible. WSM+ no longer sets it. A runtime that still shows that image gets the first
++  built-in wallpaper in `/System/Library/Desktop Pictures` back.
++- `shell_integration.cpp`: `windows_taskbar_autohide()` and `set_windows_taskbar_autohide()` use
++  `SHAppBarMessage` (`ABM_GETSTATE`, `ABM_SETSTATE`) on `Shell_TrayWnd` and on every
++  `Shell_SecondaryTrayWnd`. This is Windows' own "Automatically hide the taskbar": nothing is
++  stored on the WSM+ side, and the switch also shows a change made in Windows.
++- `wsmd.cpp`: `GET` and `POST /api/settings/windows-taskbar` (`on` / `off`, JSON `enabled`).
++- Manager: **Hide the Windows taskbar** row (`#windows-taskbar-toggle`), `refreshWindowsTaskbar()`,
++  refreshed by `setSettings(true)`.
++
+ ## Checks after an update
+ 
+ 1. Settings shows both switches. A new Mac app gets only the shortcut that is on.
+ 2. **Find** in Settings shows the runtime WSM+ uses; on a PC with WSM already installed it reports
+    that runtime instead of asking for setup.
+-3. **Mac desktop > Windowed** shows the whole macOS screen with menu bar and Dock. F11 (or the
+-   window's green button) goes full screen, Escape comes back. **Close** returns to per-app windows.
++3. **Mac desktop > Windowed** shows the whole macOS screen. F11 (or the window's green button)
++   goes full screen, Escape comes back. **Close** returns to per-app windows.
++5. **Hide the Windows taskbar** turns Windows' own auto-hide on and off. The switch shows Windows'
++   real state, so it also follows a change made in Windows' taskbar settings.
+ 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
+ 
+ ## Known limits of this first build
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index a07dc1c..5630c6d 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -479,7 +479,7 @@ function setSettings(open) {
+   $("settings").setAttribute("aria-hidden", String(!open));
+   $("scrim").hidden = !open;
+   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
+-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshRuntimeLocation(); refreshDesktop(); }
++  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshWindowsTaskbar(); refreshRuntimeLocation(); refreshDesktop(); }
+   else {
+     $("runtime-password").value = ""; $("runtime-password").type = "password";
+     $("show-runtime-password").textContent = "Show";
+@@ -747,6 +747,25 @@ for (const [id, path, what] of [["start-menu-shortcut-toggle", "/api/settings/st
+   };
+ }
+ 
++// ---------- WSM+: Windows taskbar auto-hide ----------
++async function refreshWindowsTaskbar() {
++  let r;
++  try { r = await api("/api/settings/windows-taskbar"); } catch { return; }
++  const b = $("windows-taskbar-toggle");
++  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
++}
++$("windows-taskbar-toggle").onclick = async () => {
++  const b = $("windows-taskbar-toggle"), on = b.getAttribute("aria-pressed") !== "true";
++  b.disabled = true;
++  try {
++    const r = await api("/api/settings/windows-taskbar", { method: "POST", body: on ? "on" : "off" });
++    if (!r.ok) toast("Couldn't change the setting. Windows' own taskbar settings may block it.", "bad");
++    else toast(on ? "The taskbar now hides itself. Move the mouse to the bottom edge to see it." : "The taskbar stays visible again.");
++  } catch { toast("Couldn't change the setting.", "bad"); }
++  b.disabled = false;
++  refreshWindowsTaskbar();
++};
++
+ // ---------- WSM+: full macOS desktop in one window ----------
+ async function refreshDesktop() {
+   let d;
+diff --git a/src/wsm-manager/index.html b/src/wsm-manager/index.html
+index 94f43a0..ecb496f 100644
+--- a/src/wsm-manager/index.html
++++ b/src/wsm-manager/index.html
+@@ -108,7 +108,11 @@
+             <button class="btn" id="start-menu-shortcut-toggle" type="button" aria-pressed="true">On</button>
+           </div>
+           <div class="row">
+-            <div><div class="row-title">Mac desktop</div><div class="row-sub">Show the whole macOS screen in one window, with its menu bar and Dock, instead of one window per app. Press F11 for full screen and Escape to come back.</div></div>
++            <div><div class="row-title">Hide the Windows taskbar</div><div class="row-sub">Turns on Windows' own "Automatically hide the taskbar", so it slides away while Mac apps are open. Moving the mouse to the bottom of the screen brings it back.</div></div>
++            <button class="btn" id="windows-taskbar-toggle" type="button" aria-pressed="false">Off</button>
++          </div>
++          <div class="row">
++            <div><div class="row-title">Mac desktop</div><div class="row-sub">Show the whole macOS screen in one window instead of one window per app. Press F11 for full screen and Escape to come back.</div></div>
+             <div>
+               <button class="btn" id="desktop-windowed" type="button">Windowed</button>
+               <button class="btn" id="desktop-fullscreen" type="button">Full screen</button>
+diff --git a/src/wsm-runtime/include/wsm/shell_integration.hpp b/src/wsm-runtime/include/wsm/shell_integration.hpp
+index 6972c21..b62d6d5 100644
+--- a/src/wsm-runtime/include/wsm/shell_integration.hpp
++++ b/src/wsm-runtime/include/wsm/shell_integration.hpp
+@@ -41,6 +41,13 @@ bool desktop_shortcuts_enabled();
+ // Saves both switches; false when a marker file can't be written or removed.
+ bool set_shortcut_settings(bool start_menu, bool desktop);
+ 
++// WSM+ Settings > "Hide the Windows taskbar": Windows' own auto-hide for the taskbar. The state
++// read back is Windows' (Settings > Personalisation > Taskbar), not a WSM+ marker file, so the
++// switch shows what the taskbar really does.
++bool windows_taskbar_autohide();
++// False when the taskbar window is not found or the state does not change.
++bool set_windows_taskbar_autohide(bool on);
++
+ // Registers HKCU\Software\Classes file associations for .dmg, .pkg, and .app
+ // so double-clicking them in Windows Explorer invokes `wsm.exe open "%1"` (no admin required).
+ // Removes the Start menu and Desktop shortcuts of an app.
+diff --git a/src/wsm-runtime/src/shell_integration.cpp b/src/wsm-runtime/src/shell_integration.cpp
+index bdccb67..8dcd976 100644
+--- a/src/wsm-runtime/src/shell_integration.cpp
++++ b/src/wsm-runtime/src/shell_integration.cpp
+@@ -2,6 +2,7 @@
+ #include "wsm/paths.hpp"
+ 
+ #include <windows.h>
++#include <shellapi.h>
+ #include <shlobj.h>
+ #include <objbase.h>
+ #include <wrl/client.h>
+@@ -248,6 +249,43 @@ bool set_shortcut_settings(bool start_menu, bool desktop) {
+     return start_ok && desktop_ok;
+ }
+ 
++// WSM+ Settings > "Hide the Windows taskbar". Windows owns this setting (it is the same switch as
++// Settings > Personalisation > Taskbar > "Automatically hide the taskbar"), so WSM+ only reads and
++// sets it: nothing is stored on the WSM+ side and the user can always undo it in Windows.
++bool windows_taskbar_autohide() {
++    APPBARDATA abd{};
++    abd.cbSize = sizeof(abd);
++    const UINT_PTR state = SHAppBarMessage(ABM_GETSTATE, &abd);
++    return (state & ABS_AUTOHIDE) != 0;
++}
++
++bool set_windows_taskbar_autohide(bool on) {
++    const LPARAM want = ABS_ALWAYSONTOP | (on ? ABS_AUTOHIDE : 0);
++    bool found = false;
++    APPBARDATA abd{};
++    abd.cbSize = sizeof(abd);
++    abd.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
++    if (abd.hWnd) {
++        abd.lParam = want;
++        SHAppBarMessage(ABM_SETSTATE, &abd);
++        found = true;
++    }
++    // A taskbar on each other monitor has its own window: give it the same state.
++    for (HWND w = FindWindowW(L"Shell_SecondaryTrayWnd", nullptr); w;
++         w = FindWindowExW(nullptr, w, L"Shell_SecondaryTrayWnd", nullptr)) {
++        APPBARDATA s{};
++        s.cbSize = sizeof(s);
++        s.hWnd = w;
++        s.lParam = want;
++        SHAppBarMessage(ABM_SETSTATE, &s);
++        found = true;
++    }
++    if (!found) return false;
++    // Explorer applies the change at once but can report it a moment later.
++    for (int i = 0; i < 10 && windows_taskbar_autohide() != on; ++i) Sleep(50);
++    return windows_taskbar_autohide() == on;
++}
++
+ // Explicit directories also let automated tests check collision handling without touching a
+ // person's actual Desktop or Start menu.
+ bool create_app_shortcuts_in(const std::string& app_name, const std::string& bundle_id,
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index c2fe72b..f91d5af 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -89,8 +89,8 @@ const char* kWindowScript = R"JXA(
+ ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+ var so = $.NSFileHandle.fileHandleWithStandardOutput;
+ function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
+-// The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
+-// that colour transparent where it shows through a window's rounded corners.
++// WSM+ leaves the runtime's desktop picture as the user set it. WSM replaced it with a flat
++// dark image; a runtime that still has that image gets a built-in wallpaper back below.
+ try {
+   var dir = "/Users/wsm/Library/Application Support/WSM", png = dir + "/backdrop.png";
+   var fm = $.NSFileManager.defaultManager;
+@@ -104,7 +104,20 @@ try {
+   }
+   var u = $.NSURL.fileURLWithPath(png), ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen;
+   var cur = ws.desktopImageURLForScreen(sc);
+-  if (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
++  if (cur && !cur.isNil() && ObjC.unwrap(cur.path) == png) {
++    // WSM+ keeps the wallpaper: put a built-in one back instead of the flat grey image.
++    var dirs = ["/System/Library/Desktop Pictures", "/Library/Desktop Pictures"], pick = null;
++    for (var d = 0; d < dirs.length && !pick; d++) {
++      var names = fm.contentsOfDirectoryAtPathError(dirs[d], null);
++      if (!names || names.isNil()) continue;
++      var list = ObjC.unwrap(names);
++      for (var i = 0; i < list.length && !pick; i++) {
++        var n = String(list[i]);
++        if (/\.(heic|jpg|jpeg|png)$/i.test(n)) pick = dirs[d] + "/" + n;
++      }
++    }
++    if (pick) ws.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(pick), sc, $(), null);
++  }
+ } catch (e) {}
+ var f = $.NSScreen.mainScreen.frame;
+ out("S " + Math.round(f.size.width) + " " + Math.round(f.size.height));
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index 3c4c124..adc3b00 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -1572,6 +1572,16 @@ int main() {
+                                 wsm::runtime::set_shortcut_settings(wsm::runtime::start_menu_shortcuts_enabled(), value == "on");
+                 resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+             }
++        } else if (method == "GET" && path == "/api/settings/windows-taskbar") {
++            // WSM+: Windows' own taskbar auto-hide, so the taskbar stays out of the way while Mac
++            // apps are open. The answer is Windows' real state, not a WSM+ marker.
++            resp = http_response(200, "OK", std::string("{\"enabled\":") +
++                                 (wsm::runtime::windows_taskbar_autohide() ? "true" : "false") + "}");
++        } else if (method == "POST" && path == "/api/settings/windows-taskbar") {
++            const std::string value = extract_http_body(req);
++            const bool ok = (value == "on" || value == "off") &&
++                            wsm::runtime::set_windows_taskbar_autohide(value == "on");
++            resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+         } else if (method == "GET" && path == "/api/settings/runtime-location") {
+             // WSM+: the runtime WSM+ runs on, and every WSM installation found on this PC.
+             const auto found = wsm::runtime::locate_existing_runtime();

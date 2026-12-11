@@ -1572,6 +1572,16 @@ int main() {
                                 wsm::runtime::set_shortcut_settings(wsm::runtime::start_menu_shortcuts_enabled(), value == "on");
                 resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             }
+        } else if (method == "GET" && path == "/api/settings/windows-taskbar") {
+            // WSM+: Windows' own taskbar auto-hide, so the taskbar stays out of the way while Mac
+            // apps are open. The answer is Windows' real state, not a WSM+ marker.
+            resp = http_response(200, "OK", std::string("{\"enabled\":") +
+                                 (wsm::runtime::windows_taskbar_autohide() ? "true" : "false") + "}");
+        } else if (method == "POST" && path == "/api/settings/windows-taskbar") {
+            const std::string value = extract_http_body(req);
+            const bool ok = (value == "on" || value == "off") &&
+                            wsm::runtime::set_windows_taskbar_autohide(value == "on");
+            resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
         } else if (method == "GET" && path == "/api/settings/runtime-location") {
             // WSM+: the runtime WSM+ runs on, and every WSM installation found on this PC.
             const auto found = wsm::runtime::locate_existing_runtime();

@@ -152,19 +152,39 @@ Files: `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
 
 - Runtime group, after "Start menu folder": **Desktop shortcut** (`#desktop-shortcut-toggle`) and
   **Start menu entry** (`#start-menu-shortcut-toggle`) switches, plus **Mac desktop** with
-  `#desktop-windowed`, `#desktop-fullscreen` and `#desktop-close`, plus **Existing macOS runtime**
-  with `#runtime-location-find` and the note `#runtime-location-note`.
+  `#desktop-windowed`, `#desktop-fullscreen` and `#desktop-close`, **Hide the Windows taskbar**
+  (`#windows-taskbar-toggle`), plus **Existing macOS runtime** with `#runtime-location-find` and
+  the note `#runtime-location-note`.
 - `app.js`: `refreshShortcutSettings()`, the two toggle handlers, `refreshDesktop()`,
   `openDesktop()`, `refreshRuntimeLocation()` and the Find handler. `setSettings(true)` refreshes
   all three new groups.
+
+### 7. Desktop picture left to the user, and a Windows taskbar switch
+
+Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_integration.cpp`,
+`src/wsm-runtime/src/wsmd.cpp`, `src/wsm-manager/index.html`, `src/wsm-manager/app.js`
+
+- `window_streamer.cpp`: WSM set the runtime's desktop picture to a flat dark image
+  (`~/Library/Application Support/WSM/backdrop.png`) at every session start, so no wallpaper was
+  ever visible. WSM+ no longer sets it. A runtime that still shows that image gets the first
+  built-in wallpaper in `/System/Library/Desktop Pictures` back.
+- `shell_integration.cpp`: `windows_taskbar_autohide()` and `set_windows_taskbar_autohide()` use
+  `SHAppBarMessage` (`ABM_GETSTATE`, `ABM_SETSTATE`) on `Shell_TrayWnd` and on every
+  `Shell_SecondaryTrayWnd`. This is Windows' own "Automatically hide the taskbar": nothing is
+  stored on the WSM+ side, and the switch also shows a change made in Windows.
+- `wsmd.cpp`: `GET` and `POST /api/settings/windows-taskbar` (`on` / `off`, JSON `enabled`).
+- Manager: **Hide the Windows taskbar** row (`#windows-taskbar-toggle`), `refreshWindowsTaskbar()`,
+  refreshed by `setSettings(true)`.
 
 ## Checks after an update
 
 1. Settings shows both switches. A new Mac app gets only the shortcut that is on.
 2. **Find** in Settings shows the runtime WSM+ uses; on a PC with WSM already installed it reports
    that runtime instead of asking for setup.
-3. **Mac desktop > Windowed** shows the whole macOS screen with menu bar and Dock. F11 (or the
-   window's green button) goes full screen, Escape comes back. **Close** returns to per-app windows.
+3. **Mac desktop > Windowed** shows the whole macOS screen. F11 (or the window's green button)
+   goes full screen, Escape comes back. **Close** returns to per-app windows.
+5. **Hide the Windows taskbar** turns Windows' own auto-hide on and off. The switch shows Windows'
+   real state, so it also follows a change made in Windows' taskbar settings.
 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
 
 ## Known limits of this first build

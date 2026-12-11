@@ -41,6 +41,13 @@ bool desktop_shortcuts_enabled();
 // Saves both switches; false when a marker file can't be written or removed.
 bool set_shortcut_settings(bool start_menu, bool desktop);
 
+// WSM+ Settings > "Hide the Windows taskbar": Windows' own auto-hide for the taskbar. The state
+// read back is Windows' (Settings > Personalisation > Taskbar), not a WSM+ marker file, so the
+// switch shows what the taskbar really does.
+bool windows_taskbar_autohide();
+// False when the taskbar window is not found or the state does not change.
+bool set_windows_taskbar_autohide(bool on);
+
 // Registers HKCU\Software\Classes file associations for .dmg, .pkg, and .app
 // so double-clicking them in Windows Explorer invokes `wsm.exe open "%1"` (no admin required).
 // Removes the Start menu and Desktop shortcuts of an app.

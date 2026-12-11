@@ -89,8 +89,8 @@ const char* kWindowScript = R"JXA(
 ObjC.import('CoreGraphics'); ObjC.import('AppKit');
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
-// The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
-// that colour transparent where it shows through a window's rounded corners.
+// WSM+ leaves the runtime's desktop picture as the user set it. WSM replaced it with a flat
+// dark image; a runtime that still has that image gets a built-in wallpaper back below.
 try {
   var dir = "/Users/wsm/Library/Application Support/WSM", png = dir + "/backdrop.png";
   var fm = $.NSFileManager.defaultManager;
@@ -104,7 +104,20 @@ try {
   }
   var u = $.NSURL.fileURLWithPath(png), ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen;
   var cur = ws.desktopImageURLForScreen(sc);
-  if (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
+  if (cur && !cur.isNil() && ObjC.unwrap(cur.path) == png) {
+    // WSM+ keeps the wallpaper: put a built-in one back instead of the flat grey image.
+    var dirs = ["/System/Library/Desktop Pictures", "/Library/Desktop Pictures"], pick = null;
+    for (var d = 0; d < dirs.length && !pick; d++) {
+      var names = fm.contentsOfDirectoryAtPathError(dirs[d], null);
+      if (!names || names.isNil()) continue;
+      var list = ObjC.unwrap(names);
+      for (var i = 0; i < list.length && !pick; i++) {
+        var n = String(list[i]);
+        if (/\.(heic|jpg|jpeg|png)$/i.test(n)) pick = dirs[d] + "/" + n;
+      }
+    }
+    if (pick) ws.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(pick), sc, $(), null);
+  }
 } catch (e) {}
 var f = $.NSScreen.mainScreen.frame;
 out("S " + Math.round(f.size.width) + " " + Math.round(f.size.height));

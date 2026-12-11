@@ -2,6 +2,7 @@
 #include "wsm/paths.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <objbase.h>
 #include <wrl/client.h>
@@ -246,6 +247,43 @@ bool set_shortcut_settings(bool start_menu, bool desktop) {
     const bool start_ok = set("no-start-menu-shortcut", start_menu);
     const bool desktop_ok = set("no-desktop-shortcut", desktop);
     return start_ok && desktop_ok;
+}
+
+// WSM+ Settings > "Hide the Windows taskbar". Windows owns this setting (it is the same switch as
+// Settings > Personalisation > Taskbar > "Automatically hide the taskbar"), so WSM+ only reads and
+// sets it: nothing is stored on the WSM+ side and the user can always undo it in Windows.
+bool windows_taskbar_autohide() {
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    const UINT_PTR state = SHAppBarMessage(ABM_GETSTATE, &abd);
+    return (state & ABS_AUTOHIDE) != 0;
+}
+
+bool set_windows_taskbar_autohide(bool on) {
+    const LPARAM want = ABS_ALWAYSONTOP | (on ? ABS_AUTOHIDE : 0);
+    bool found = false;
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (abd.hWnd) {
+        abd.lParam = want;
+        SHAppBarMessage(ABM_SETSTATE, &abd);
+        found = true;
+    }
+    // A taskbar on each other monitor has its own window: give it the same state.
+    for (HWND w = FindWindowW(L"Shell_SecondaryTrayWnd", nullptr); w;
+         w = FindWindowExW(nullptr, w, L"Shell_SecondaryTrayWnd", nullptr)) {
+        APPBARDATA s{};
+        s.cbSize = sizeof(s);
+        s.hWnd = w;
+        s.lParam = want;
+        SHAppBarMessage(ABM_SETSTATE, &s);
+        found = true;
+    }
+    if (!found) return false;
+    // Explorer applies the change at once but can report it a moment later.
+    for (int i = 0; i < 10 && windows_taskbar_autohide() != on; ++i) Sleep(50);
+    return windows_taskbar_autohide() == on;
 }
 
 // Explicit directories also let automated tests check collision handling without touching a

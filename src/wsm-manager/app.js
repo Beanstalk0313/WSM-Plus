@@ -479,7 +479,7 @@ function setSettings(open) {
   $("settings").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshRuntimeLocation(); refreshDesktop(); }
+  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshWindowsTaskbar(); refreshRuntimeLocation(); refreshDesktop(); }
   else {
     $("runtime-password").value = ""; $("runtime-password").type = "password";
     $("show-runtime-password").textContent = "Show";
@@ -746,6 +746,25 @@ for (const [id, path, what] of [["start-menu-shortcut-toggle", "/api/settings/st
     refreshShortcutSettings();
   };
 }
+
+// ---------- WSM+: Windows taskbar auto-hide ----------
+async function refreshWindowsTaskbar() {
+  let r;
+  try { r = await api("/api/settings/windows-taskbar"); } catch { return; }
+  const b = $("windows-taskbar-toggle");
+  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
+}
+$("windows-taskbar-toggle").onclick = async () => {
+  const b = $("windows-taskbar-toggle"), on = b.getAttribute("aria-pressed") !== "true";
+  b.disabled = true;
+  try {
+    const r = await api("/api/settings/windows-taskbar", { method: "POST", body: on ? "on" : "off" });
+    if (!r.ok) toast("Couldn't change the setting. Windows' own taskbar settings may block it.", "bad");
+    else toast(on ? "The taskbar now hides itself. Move the mouse to the bottom edge to see it." : "The taskbar stays visible again.");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false;
+  refreshWindowsTaskbar();
+};
 
 // ---------- WSM+: full macOS desktop in one window ----------
 async function refreshDesktop() {

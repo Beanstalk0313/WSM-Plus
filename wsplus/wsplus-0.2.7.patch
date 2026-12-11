@@ -9012,3 +9012,89 @@ index adc3b00..73c516a 100644
          } else if (method == "GET" && path == "/api/settings/runtime-location") {
              // WSM+: the runtime WSM+ runs on, and every WSM installation found on this PC.
              const auto found = wsm::runtime::locate_existing_runtime();
+
+diff --git a/WSMPLUS.md b/WSMPLUS.md
+index 3f5e1c7..52819b1 100644
+--- a/WSMPLUS.md
++++ b/WSMPLUS.md
+@@ -171,9 +171,12 @@ Windows screen instead: the "hybrid" look, with the Mac menus one click away abo
+ - `WindowStreamer::set_pinned_menubar()` writes `runtime\config\mac-menu-bar`; the constructor
+   reads it, so the setting survives a restart of WSM+.
+ - `menubar_loop()`: with the switch on, the app is the focused WSM window, or the app whose bar is
+-  already up, or the frontmost Mac app. The bar is placed at `SPI_GETWORKAREA` top (so a taskbar at
+-  the top stays usable), its width is the screen width at most, and it stays up. The menu windows
+-  (`menubar_child`) follow it, so a click opens the real Mac menu under it.
++  already up, or the frontmost Mac app. The bar is the whole Mac bar: `show_bar()` is given crop
++  x 0 in pinned mode, so the picture runs from the Apple menu to the status icons. It is placed at
++  `SPI_GETWORKAREA` top (so a taskbar at the top stays usable), as wide as the Windows screen in
++  points (`(wa.right - wa.left) / ui_scale`, at most `screen_w_`, so it fills the screen at any
++  scaling), and it stays up. The menu windows (`menubar_child`) follow it, so a click opens the
++  real Mac menu under it. On hover the bar is still the app's menus only.
+ - It hides while the Mac desktop window is open, because that window already shows the real bar.
+ - `wsmd.cpp`: `GET` and `POST /api/settings/mac-menu-bar` (`on` / `off`, JSON `enabled`).
+ - Manager: **Mac menu bar at the top** row (`#mac-menu-bar-toggle`), `refreshMacMenuBar()`.
+@@ -204,9 +207,9 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
+    goes full screen, Escape comes back. **Close** returns to per-app windows.
+ 5. **Hide the Windows taskbar** turns Windows' own auto-hide on and off. The switch shows Windows'
+    real state, so it also follows a change made in Windows' taskbar settings.
+-6. **Mac menu bar at the top**: with it on, the Mac menu bar of the frontmost Mac app sits at the
+-   top of the screen above Windows apps. A click opens the real Mac menu. Only the app's menus are
+-   shown, not the Apple menu or the status icons.
++6. **Mac menu bar at the top**: with it on, the whole Mac menu bar of the frontmost Mac app spans
++   the top of the screen above Windows apps, from the Apple menu to the status icons. A click opens
++   the real Mac menu. The right end can be cut short when Windows' scaling is not 100 %.
+ 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
+ 
+ ## Known limits of this first build
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index 3b72696..45e40d7 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -2175,18 +2175,19 @@ void WindowStreamer::menubar_loop() {
+         if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ ||
+             desktop_open_.load()) { hide(); continue; }
+         const GuestWin& g = it->second;
+-        // One place that puts the bar up: the hover strip and the pinned bar use it.
+-        auto show_bar = [&](const std::pair<int, int>& off, int bar_width) {
++        // One place that puts the bar up: the hover strip and the pinned bar use it. crop_x is the
++        // runtime x the picture starts at: the app's menus on hover, the whole bar when pinned.
++        auto show_bar = [&](const std::pair<int, int>& off, int crop_x, int bar_width) {
+             auto bar_w = wins_.find(kMenuBarWid);
+             const bool changed = bar_w == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != off ||
+-                                 bar_w->second.x != menubar_x0_ || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
++                                 bar_w->second.x != crop_x || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
+             if (!changed) return;
+             if (menubar_pid_ != g.pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
+             menubar_pid_ = g.pid;
+             menubar_off_ = off;
+             GuestWin& b = wins_[kMenuBarWid];
+             b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
+-            b.x = menubar_x0_; b.y = 0; b.w = bar_width; b.h = menubar_h_;
++            b.x = crop_x; b.y = 0; b.w = bar_width; b.h = menubar_h_;
+             b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
+             b.changed_ms = 0; b.last_hash = 0;
+             sync_host_window(b);
+@@ -2195,10 +2196,12 @@ void WindowStreamer::menubar_loop() {
+         if (menubar_pinned_.load()) {
+             // The bar sits at the top edge of the Windows screen, in front of other windows, as on
+             // a Mac: the menu of the frontmost Mac app is one click away from any Windows app.
++            // The whole Mac bar, from the Apple menu to the status icons, edge to edge of the
++            // Windows screen: the picture starts at runtime x 0, so clicks land where they look.
+             const int pin_y = static_cast<int>(std::lround(wa.top / k));
+             const int pin_x = static_cast<int>(std::lround(wa.left / k));
+-            const int pin_w = std::min(menubar_x1_ - menubar_x0_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
+-            if (pin_w > 0) show_bar({pin_x - menubar_x0_, pin_y}, pin_w);
++            const int pin_w = std::min(screen_w_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
++            if (pin_w > 0 && menubar_h_ > 0) show_bar({pin_x, pin_y}, 0, pin_w);
+             continue;
+         }
+         // The app window as it is on the Windows desktop (wherever the user dragged it).
+@@ -2232,7 +2235,7 @@ void WindowStreamer::menubar_loop() {
+         if (over_zone || menus_open || t - menubar_click_ms_.load() < 600) hover_until = t + 250;
+         if (t > hover_until) { hide(); continue; }
+         // Show, or follow the window / the app's menus.
+-        show_bar({bar_x - menubar_x0_, bar_y}, width);
++        show_bar({bar_x - menubar_x0_, bar_y}, menubar_x0_, width);
+     }
+ }
+ 

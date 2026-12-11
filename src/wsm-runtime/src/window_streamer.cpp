@@ -276,6 +276,23 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
     char tmp[MAX_PATH] = {};
     DWORD n = GetTempPathA(MAX_PATH, tmp);
     ppm_path_ = (n > 0 && n < MAX_PATH ? std::string(tmp) : root_ + "\\cache\\tmp\\") + "wsm_stream_frame.ppm";
+    // WSM+: the pinned Mac menu bar is a marker file, so it survives a restart of WSM+.
+    std::error_code marker_ec;
+    menubar_pinned_.store(std::filesystem::exists(root_ + "\\runtime\\config\\mac-menu-bar", marker_ec) && !marker_ec);
+}
+
+void WindowStreamer::set_pinned_menubar(bool on) {
+    menubar_pinned_.store(on);
+    const std::string dir = root_ + "\\runtime\\config";
+    const std::string marker = dir + "\\mac-menu-bar";
+    std::error_code ec;
+    if (on) {
+        std::filesystem::create_directories(dir, ec);
+        std::ofstream f(marker, std::ios::trunc);
+        f << "on\n";
+    } else {
+        std::filesystem::remove(marker, ec);
+    }
 }
 
 WindowStreamer::~WindowStreamer() { stop(); }
@@ -2139,8 +2156,51 @@ void WindowStreamer::menubar_loop() {
             menubar_pid_ = 0;
         };
         auto it = fid ? wins_.find(static_cast<uint32_t>(fid & 0xFFFFFFFFu)) : wins_.end();
-        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_) { hide(); continue; }
+        // WSM+ pinned bar: with no focused Windows window of ours, keep the bar of the app it
+        // already shows, or take the frontmost Mac app.
+        if (menubar_pinned_.load() && (it == wins_.end() || !app_layer(it->second.layer))) {
+            if (menubar_pid_ != 0) {
+                for (auto w = wins_.begin(); w != wins_.end(); ++w)
+                    if (w->first != kMenuBarWid && w->first != kDesktopWid && w->second.pid == menubar_pid_ &&
+                        app_layer(w->second.layer)) { it = w; break; }
+            }
+            if (it == wins_.end() || !app_layer(it->second.layer)) {
+                for (auto w = wins_.begin(); w != wins_.end(); ++w) {
+                    if (w->first == kMenuBarWid || w->first == kDesktopWid || w->second.pid == 0 ||
+                        !app_layer(w->second.layer)) continue;
+                    if (it == wins_.end() || w->second.z > it->second.z) it = w;
+                }
+            }
+        }
+        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ ||
+            desktop_open_.load()) { hide(); continue; }
         const GuestWin& g = it->second;
+        // One place that puts the bar up: the hover strip and the pinned bar use it.
+        auto show_bar = [&](const std::pair<int, int>& off, int bar_width) {
+            auto bar_w = wins_.find(kMenuBarWid);
+            const bool changed = bar_w == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != off ||
+                                 bar_w->second.x != menubar_x0_ || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
+            if (!changed) return;
+            if (menubar_pid_ != g.pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
+            menubar_pid_ = g.pid;
+            menubar_off_ = off;
+            GuestWin& b = wins_[kMenuBarWid];
+            b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
+            b.x = menubar_x0_; b.y = 0; b.w = bar_width; b.h = menubar_h_;
+            b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
+            b.changed_ms = 0; b.last_hash = 0;
+            sync_host_window(b);
+            for (auto& [wid, w] : wins_) if (w.menubar_child) sync_host_window(w);
+        };
+        if (menubar_pinned_.load()) {
+            // The bar sits at the top edge of the Windows screen, in front of other windows, as on
+            // a Mac: the menu of the frontmost Mac app is one click away from any Windows app.
+            const int pin_y = static_cast<int>(std::lround(wa.top / k));
+            const int pin_x = static_cast<int>(std::lround(wa.left / k));
+            const int pin_w = std::min(menubar_x1_ - menubar_x0_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
+            if (pin_w > 0) show_bar({pin_x - menubar_x0_, pin_y}, pin_w);
+            continue;
+        }
         // The app window as it is on the Windows desktop (wherever the user dragged it).
         if (!have_rect) { hide(); continue; }
         const int bar_h_px = static_cast<int>(std::lround(menubar_h_ * k));
@@ -2172,21 +2232,7 @@ void WindowStreamer::menubar_loop() {
         if (over_zone || menus_open || t - menubar_click_ms_.load() < 600) hover_until = t + 250;
         if (t > hover_until) { hide(); continue; }
         // Show, or follow the window / the app's menus.
-        const std::pair<int, int> want_off{bar_x - menubar_x0_, bar_y};
-        auto bar = wins_.find(kMenuBarWid);
-        const bool changed = bar == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != want_off ||
-                             bar->second.x != menubar_x0_ || bar->second.w != width || bar->second.h != menubar_h_;
-        if (!changed) continue;
-        if (menubar_pid_ != g.pid && shown) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
-        menubar_pid_ = g.pid;
-        menubar_off_ = want_off;
-        GuestWin& b = wins_[kMenuBarWid];
-        b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
-        b.x = menubar_x0_; b.y = 0; b.w = width; b.h = menubar_h_;
-        b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
-        b.changed_ms = 0; b.last_hash = 0;
-        sync_host_window(b);
-        for (auto& [wid, w] : wins_) if (w.menubar_child) sync_host_window(w);
+        show_bar({bar_x - menubar_x0_, bar_y}, width);
     }
 }
 

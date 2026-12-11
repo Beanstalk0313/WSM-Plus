@@ -479,7 +479,7 @@ function setSettings(open) {
   $("settings").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshWindowsTaskbar(); refreshRuntimeLocation(); refreshDesktop(); }
+  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); refreshShortcutSettings(); refreshWindowsTaskbar(); refreshMacMenuBar(); refreshRuntimeLocation(); refreshDesktop(); }
   else {
     $("runtime-password").value = ""; $("runtime-password").type = "password";
     $("show-runtime-password").textContent = "Show";
@@ -764,6 +764,25 @@ $("windows-taskbar-toggle").onclick = async () => {
   } catch { toast("Couldn't change the setting.", "bad"); }
   b.disabled = false;
   refreshWindowsTaskbar();
+};
+
+// ---------- WSM+: Mac menu bar pinned to the top of the screen ----------
+async function refreshMacMenuBar() {
+  let r;
+  try { r = await api("/api/settings/mac-menu-bar"); } catch { return; }
+  const b = $("mac-menu-bar-toggle");
+  b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
+}
+$("mac-menu-bar-toggle").onclick = async () => {
+  const b = $("mac-menu-bar-toggle"), on = b.getAttribute("aria-pressed") !== "true";
+  b.disabled = true;
+  try {
+    const r = await api("/api/settings/mac-menu-bar", { method: "POST", body: on ? "on" : "off" });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+    else toast(on ? "The Mac menu bar now stays at the top of the screen." : "The Mac menu bar shows on hover again.");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false;
+  refreshMacMenuBar();
 };
 
 // ---------- WSM+: full macOS desktop in one window ----------

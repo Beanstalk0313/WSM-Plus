@@ -1582,6 +1582,14 @@ int main() {
             const bool ok = (value == "on" || value == "off") &&
                             wsm::runtime::set_windows_taskbar_autohide(value == "on");
             resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+        } else if (method == "GET" && path == "/api/settings/mac-menu-bar") {
+            resp = http_response(200, "OK", std::string("{\"enabled\":") +
+                                 (streamer.pinned_menubar() ? "true" : "false") + "}");
+        } else if (method == "POST" && path == "/api/settings/mac-menu-bar") {
+            // WSM+: the Mac menu bar stays at the top edge of the Windows screen ("hybrid" look).
+            const std::string value = extract_http_body(req);
+            if (value != "on" && value != "off") resp = http_response(400, "Bad Request", "{\"ok\":false}");
+            else { streamer.set_pinned_menubar(value == "on"); resp = http_response(200, "OK", "{\"ok\":true}"); }
         } else if (method == "GET" && path == "/api/settings/runtime-location") {
             // WSM+: the runtime WSM+ runs on, and every WSM installation found on this PC.
             const auto found = wsm::runtime::locate_existing_runtime();

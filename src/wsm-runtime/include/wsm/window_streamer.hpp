@@ -69,6 +69,10 @@ public:
     void mount_share();
     // Reconnects the window watcher now (after the runtime resumes).
     void kick();
+    // WSM+: keep the Mac menu bar at the top edge of the Windows screen instead of showing it
+    // on hover above the app window ("hybrid" look). Saved as runtime\config\mac-menu-bar.
+    void set_pinned_menubar(bool on);
+    bool pinned_menubar() const noexcept { return menubar_pinned_.load(); }
 
     bool watching() const noexcept { return watching_.load(); }
     bool desktop_ready() const noexcept { return watching_ && setup_detection_known_ && !setup_active_; }
@@ -149,6 +153,7 @@ private:
     // !app_layer() path treats it as one.
     static constexpr int kPopupLayer = 101;
     std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
+    std::atomic<bool> menubar_pinned_{false};    // the bar stays at the top edge of the screen
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)

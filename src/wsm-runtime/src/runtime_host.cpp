@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -219,11 +220,86 @@ std::string RuntimeHost::display_resolution() const {
     return "1920x1080";
 }
 
+namespace {
+// WSM+ : writes key = "value" into [section] of vm.toml, adding the section or the key when it is
+// missing. Every other line, and the file's line endings, stay byte for byte the same. Used when
+// reims-ctl does not save the Mac screen size itself.
+bool set_vm_toml_value(const std::string& path, const std::string& section, const std::string& key,
+                       const std::string& value) {
+    std::string text;
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const std::string nl = text.find("\r\n") != std::string::npos ? std::string("\r\n") : std::string("\n");
+    std::vector<std::string> lines;
+    {
+        std::istringstream in(text);
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(line);
+        }
+    }
+    const std::string want = key + " = \"" + value + "\"";
+    bool in_section = false, wrote = false;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        if (!line.empty() && line[0] == '[') {
+            if (in_section && !wrote) { lines.insert(lines.begin() + static_cast<long>(i), want); wrote = true; ++i; }
+            in_section = line == "[" + section + "]";
+            continue;
+        }
+        if (!in_section) continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        k.erase(0, k.find_first_not_of(" \t"));
+        k.erase(k.find_last_not_of(" \t") + 1);
+        if (k != key) continue;
+        lines[i] = want;
+        wrote = true;
+    }
+    if (!wrote) {
+        if (!in_section) lines.push_back("[" + section + "]");
+        lines.push_back(want);
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    for (const auto& line : lines) out << line << nl;
+    return out.good();
+}
+} // namespace
+
 bool RuntimeHost::set_display_resolution(const std::string& resolution, std::string& err) {
     if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
     std::lock_guard<std::mutex> l(mu_);
-    if (reims("set " + vm_ + " --resolution " + resolution + " --env REIMS_VGPU_HEADLESS_MODE=" + resolution) != 0) { err = "WSM couldn't save the Mac screen size."; return false; }
+    const std::string toml = vm_dir_ + "\\vm.toml";
+    // The size reaches macOS two ways: the display's own size ([display] resolution) and the size
+    // of the vGPU when it has no window (REIMS_VGPU_HEADLESS_MODE), which is what macOS is offered
+    // in WSM. WSM+ sets both, each on its own so one failing does not lose the other, then reads
+    // them back and writes into vm.toml whatever reims-ctl did not save. Issue: the Settings choice
+    // was saved but macOS stayed at 1920 x 1080.
+    reims("set " + vm_ + " --resolution " + resolution);
+    reims("set " + vm_ + " --env REIMS_VGPU_HEADLESS_MODE=" + resolution);
+    if (display_resolution() != resolution) set_vm_toml_value(toml, "display", "resolution", resolution);
+    bool env_saved = false;
+    {
+        std::ifstream in(toml);
+        bool in_env = false;
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty() && line[0] == '[') { in_env = line == "[env]"; continue; }
+            if (in_env && line.find("REIMS_VGPU_HEADLESS_MODE") != std::string::npos &&
+                line.find(resolution) != std::string::npos) { env_saved = true; break; }
+        }
+    }
+    if (!env_saved) set_vm_toml_value(toml, "env", "REIMS_VGPU_HEADLESS_MODE", resolution);
+    const bool saved = display_resolution() == resolution;
+    std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
+        << "Mac screen size " << resolution << (saved ? " saved" : " NOT saved") << "\n";
+    if (!saved) { err = "WSM couldn't save the Mac screen size."; return false; }
     return true;
 }
 

@@ -286,6 +286,73 @@ bool set_windows_taskbar_autohide(bool on) {
     return windows_taskbar_autohide() == on;
 }
 
+// WSM+ "Mac menu bar at the top": an AppBar (the mechanism taskbars use) claims the top strip of
+// the primary screen, so Windows shrinks the work area and maximised windows stop below the bar.
+// The bar itself is a DirectComposition window; this only tells Windows where it is.
+namespace {
+
+HWND appbar_window = nullptr;   // the strip's owner window; nullptr = no strip
+int appbar_height = 0;          // pixels claimed now
+UINT appbar_msg = 0;            // the callback message Windows posts to it
+
+LRESULT CALLBACK appbar_proc(HWND window, UINT message, WPARAM, LPARAM) {
+    if (message == appbar_msg) return 0;   // ABN_* notifications: nothing to do
+    return DefWindowProcW(window, message, 0, 0);
+}
+
+bool appbar_start() {
+    if (appbar_window) return true;
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = appbar_proc;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"WSMPlusMenuBarStrip";
+    RegisterClassExW(&wc);   // already registered on a second call: harmless
+    appbar_window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"WSM+ menu bar", WS_POPUP,
+                                    0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+    if (!appbar_window) return false;
+    appbar_msg = RegisterWindowMessageW(L"WSMPlusMenuBarMessage");
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = appbar_window;
+    abd.uCallbackMessage = appbar_msg;
+    if (!SHAppBarMessage(ABM_NEW, &abd)) return true;   // ABM_SETPOS still works without it
+    return true;
+}
+
+} // namespace
+
+bool reserve_screen_top(int height_px) {
+    if (height_px <= 0) {
+        appbar_height = 0;
+        if (!appbar_window) return true;
+        APPBARDATA abd{};
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = appbar_window;
+        SHAppBarMessage(ABM_REMOVE, &abd);
+        DestroyWindow(appbar_window);
+        appbar_window = nullptr;
+        return true;
+    }
+    if (!appbar_start()) return false;
+    if (height_px == appbar_height) return true;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    const POINT origin{0, 0};
+    GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &mi);
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = appbar_window;
+    abd.uEdge = ABE_TOP;
+    abd.rc = mi.rcMonitor;
+    abd.rc.bottom = mi.rcMonitor.top + height_px;
+    // QUERYPOS first, as the shell documents: it adjusts the rectangle to what is free.
+    if (!SHAppBarMessage(ABM_QUERYPOS, &abd) || !SHAppBarMessage(ABM_SETPOS, &abd)) return false;
+    appbar_height = height_px;
+    return true;
+}
+
 // Explicit directories also let automated tests check collision handling without touching a
 // person's actual Desktop or Start menu.
 bool create_app_shortcuts_in(const std::string& app_name, const std::string& bundle_id,

@@ -171,12 +171,20 @@ Windows screen instead: the "hybrid" look, with the Mac menus one click away abo
 - `WindowStreamer::set_pinned_menubar()` writes `runtime\config\mac-menu-bar`; the constructor
   reads it, so the setting survives a restart of WSM+.
 - `menubar_loop()`: with the switch on, the app is the focused WSM window, or the app whose bar is
-  already up, or the frontmost Mac app. The bar is the whole Mac bar: `show_bar()` is given crop
-  x 0 in pinned mode, so the picture runs from the Apple menu to the status icons. It is placed at
-  `SPI_GETWORKAREA` top (so a taskbar at the top stays usable), as wide as the Windows screen in
-  points (`(wa.right - wa.left) / ui_scale`, at most `screen_w_`, so it fills the screen at any
-  scaling), and it stays up. The menu windows (`menubar_child`) follow it, so a click opens the
-  real Mac menu under it. On hover the bar is still the app's menus only.
+  already up, or the frontmost Mac app. With no Mac window open at all the bar stays up anyway
+  (`GuestWin no_app`): it is cut live from the runtime's screen, so it shows Finder's menus, as a
+  Mac does. The bar is the whole Mac bar: `show_bar()` is given crop x 0 in pinned mode, so the
+  picture runs from the Apple menu to the status icons. It is placed at the top of the primary
+  monitor (`MONITORINFO.rcMonitor`, so a taskbar at the top stays usable), as wide as that monitor
+  in points (at most `screen_w_`, so it fills the screen at any scaling), and it stays up. The menu
+  windows (`menubar_child`) follow it, so a click opens the real Mac menu under it. On hover the
+  bar is still the app's menus only.
+- `shell_integration.cpp` `reserve_screen_top()`: an AppBar (`SHAppBarMessage` `ABM_NEW`,
+  `ABM_QUERYPOS`, `ABM_SETPOS`, `ABM_REMOVE`) claims a strip as tall as the bar at the top of the
+  primary screen, so Windows shrinks the work area and a maximised Windows window stops below the
+  bar instead of covering it. The loop claims it before taking `mu_` (`menubar_px_h_`), because a
+  settings change makes Windows broadcast messages, and releases it whenever the switch is off,
+  the Mac desktop is open, or WSM+ stops. Only the menu bar thread touches the AppBar.
 - It hides while the Mac desktop window is open, because that window already shows the real bar.
 - `wsmd.cpp`: `GET` and `POST /api/settings/mac-menu-bar` (`on` / `off`, JSON `enabled`).
 - Manager: **Mac menu bar at the top** row (`#mac-menu-bar-toggle`), `refreshMacMenuBar()`.
@@ -198,6 +206,23 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
 - Manager: **Hide the Windows taskbar** row (`#windows-taskbar-toggle`), `refreshWindowsTaskbar()`,
   refreshed by `setSettings(true)`.
 
+### 9. Mac screen size reaches macOS
+
+Files: `src/wsm-runtime/src/runtime_host.cpp`, `src/wsm-runtime/src/wsmd.cpp`,
+`src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/include/wsm/window_streamer.hpp`,
+`src/wsm-manager/app.js`
+
+A size chosen in Settings stayed at 1920 × 1080 inside macOS, which also kept the pinned menu bar
+short of the right edge of a 2560 × 1440 screen.
+
+- `RuntimeHost::set_display_resolution()` now sets the two places separately (`--resolution` and
+  `--env REIMS_VGPU_HEADLESS_MODE=<w>x<h>`), reads both back, and writes whichever one reims-ctl
+  did not save straight into `vm.toml` (`set_vm_toml_value()`, every other line untouched). The
+  result goes to `logs\runtime.log` as `Mac screen size <w>x<h> saved` or `NOT saved`.
+- `WindowStreamer::guest_screen()` returns the size macOS reports (its screen in points).
+- `GET /api/settings/display` adds `mac_width` / `mac_height`; the Settings note says what macOS
+  is using and asks for a restart when it does not match the saved size.
+
 ## Checks after an update
 
 1. Settings shows both switches. A new Mac app gets only the shortcut that is on.
@@ -209,7 +234,12 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
    real state, so it also follows a change made in Windows' taskbar settings.
 6. **Mac menu bar at the top**: with it on, the whole Mac menu bar of the frontmost Mac app spans
    the top of the screen above Windows apps, from the Apple menu to the status icons. A click opens
-   the real Mac menu. The right end can be cut short when Windows' scaling is not 100 %.
+   the real Mac menu. It stays when every Mac window is closed. A maximised Windows window stops
+   below it. With the switch off, the top strip comes back. The right end is only short of the
+   edge when macOS' screen is narrower than the PC screen (see check 7).
+7. **Mac screen size**: Settings says what macOS is using. After choosing 2560 × 1440 and
+   restarting macOS, macOS is 2560 × 1440 and the pinned bar reaches the right edge of a
+   2560 × 1440 screen. `logs\runtime.log` ends with `Mac screen size 2560x1440 saved`.
 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
 
 ## Known limits of this first build

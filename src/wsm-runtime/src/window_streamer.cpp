@@ -10,6 +10,7 @@
 #include "wsm/window_focus.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/host_probe.hpp"
+#include "wsm/shell_integration.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -723,6 +724,12 @@ void WindowStreamer::stop() {
     if (dump_thread_.joinable()) dump_thread_.join();
     if (input_thread_.joinable()) input_thread_.join();
     if (setup_thread_.joinable()) setup_thread_.join();
+}
+
+void WindowStreamer::guest_screen(int& w, int& h) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    w = screen_w_;
+    h = screen_h_;
 }
 
 std::string WindowStreamer::debug_json() const {
@@ -2147,8 +2154,14 @@ void WindowStreamer::menubar_loop() {
         // calls back into this class (mu_). Asking it under mu_ deadlocked both (wsmd hung).
         int left = 0, top = 0, right = 0, bottom = 0;
         const bool have_rect = fid && compositor_.window_screen_rect(fid, left, top, right, bottom);
+        // The top strip is claimed only while the pinned bar is really there, and it is claimed
+        // here, before taking mu_: an AppBar change makes Windows broadcast a settings change,
+        // and a window proc that asks for mu_ would deadlock against this one.
+        const bool want_strip = menubar_pinned_.load() && !desktop_open_.load() && menubar_px_h_.load() > 0;
+        reserve_screen_top(want_strip ? menubar_px_h_.load() : 0);
         std::lock_guard<std::mutex> lk(mu_);
-        const bool shown = menubar_pid_ != 0;
+        // The bar itself is the proof that it is shown (the pinned bar has no app window).
+        const bool shown = wins_.count(kMenuBarWid) != 0;
         auto hide = [&]() {
             if (!shown) return;
             compositor_.destroy_window(kIdBase | kMenuBarWid);
@@ -2156,37 +2169,40 @@ void WindowStreamer::menubar_loop() {
             menubar_pid_ = 0;
         };
         auto it = fid ? wins_.find(static_cast<uint32_t>(fid & 0xFFFFFFFFu)) : wins_.end();
+        const GuestWin* g = it != wins_.end() && app_layer(it->second.layer) ? &it->second : nullptr;
         // WSM+ pinned bar: with no focused Windows window of ours, keep the bar of the app it
         // already shows, or take the frontmost Mac app.
-        if (menubar_pinned_.load() && (it == wins_.end() || !app_layer(it->second.layer))) {
+        if (menubar_pinned_.load() && !g) {
             if (menubar_pid_ != 0) {
                 for (auto w = wins_.begin(); w != wins_.end(); ++w)
                     if (w->first != kMenuBarWid && w->first != kDesktopWid && w->second.pid == menubar_pid_ &&
-                        app_layer(w->second.layer)) { it = w; break; }
+                        app_layer(w->second.layer)) { g = &w->second; break; }
             }
-            if (it == wins_.end() || !app_layer(it->second.layer)) {
+            if (!g) {
                 for (auto w = wins_.begin(); w != wins_.end(); ++w) {
                     if (w->first == kMenuBarWid || w->first == kDesktopWid || w->second.pid == 0 ||
                         !app_layer(w->second.layer)) continue;
-                    if (it == wins_.end() || w->second.z > it->second.z) it = w;
+                    if (!g || w->second.z > g->z) g = &w->second;
                 }
             }
         }
-        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ ||
-            desktop_open_.load()) { hide(); continue; }
-        const GuestWin& g = it->second;
+        // No Mac window open at all: the bar stays. It is cut live from the runtime's own screen,
+        // so it shows the menus of whatever app macOS has in front (Finder), as a Mac does.
+        GuestWin no_app;
+        if (!g && menubar_pinned_.load()) g = &no_app;
+        if (!g || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ || desktop_open_.load()) { hide(); continue; }
         // One place that puts the bar up: the hover strip and the pinned bar use it. crop_x is the
         // runtime x the picture starts at: the app's menus on hover, the whole bar when pinned.
         auto show_bar = [&](const std::pair<int, int>& off, int crop_x, int bar_width) {
             auto bar_w = wins_.find(kMenuBarWid);
-            const bool changed = bar_w == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != off ||
+            const bool changed = bar_w == wins_.end() || menubar_pid_ != g->pid || menubar_off_ != off ||
                                  bar_w->second.x != crop_x || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
             if (!changed) return;
-            if (menubar_pid_ != g.pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
-            menubar_pid_ = g.pid;
+            if (menubar_pid_ != g->pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
+            menubar_pid_ = g->pid;
             menubar_off_ = off;
             GuestWin& b = wins_[kMenuBarWid];
-            b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
+            b.wid = kMenuBarWid; b.pid = g->pid; b.layer = 25; b.owner = g->owner; b.bundle = g->bundle;
             b.x = crop_x; b.y = 0; b.w = bar_width; b.h = menubar_h_;
             b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
             b.changed_ms = 0; b.last_hash = 0;
@@ -2196,12 +2212,22 @@ void WindowStreamer::menubar_loop() {
         if (menubar_pinned_.load()) {
             // The bar sits at the top edge of the Windows screen, in front of other windows, as on
             // a Mac: the menu of the frontmost Mac app is one click away from any Windows app.
+            // The strip under it is claimed (reserve_screen_top), so maximised Windows windows
+            // stop below the bar instead of going under it.
             // The whole Mac bar, from the Apple menu to the status icons, edge to edge of the
             // Windows screen: the picture starts at runtime x 0, so clicks land where they look.
-            const int pin_y = static_cast<int>(std::lround(wa.top / k));
-            const int pin_x = static_cast<int>(std::lround(wa.left / k));
-            const int pin_w = std::min(screen_w_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
-            if (pin_w > 0 && menubar_h_ > 0) show_bar({pin_x, pin_y}, 0, pin_w);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            GetMonitorInfoW(MonitorFromPoint(POINT{wa.left, wa.top}, MONITOR_DEFAULTTOPRIMARY), &mi);
+            const int pin_x = static_cast<int>(std::lround(mi.rcMonitor.left / k));
+            const int pin_y = static_cast<int>(std::lround(mi.rcMonitor.top / k));
+            const int pin_w = std::min(screen_w_, static_cast<int>(std::lround((mi.rcMonitor.right - mi.rcMonitor.left) / k)));
+            if (pin_w > 0 && menubar_h_ > 0) {
+                menubar_px_h_.store(static_cast<int>(std::lround(menubar_h_ * k)));
+                show_bar({pin_x, pin_y}, 0, pin_w);
+            } else {
+                menubar_px_h_.store(0);
+            }
             continue;
         }
         // The app window as it is on the Windows desktop (wherever the user dragged it).
@@ -2215,7 +2241,7 @@ void WindowStreamer::menubar_loop() {
         const int strip_bottom = strip_top + bar_h_px;
         const int bar_x = static_cast<int>(std::lround(left / k));
         const int bar_y = static_cast<int>(std::lround(strip_top / k));
-        const int width = std::min(menubar_x1_ - menubar_x0_, g.w);
+        const int width = std::min(menubar_x1_ - menubar_x0_, g->w);
         const int bar_right = left + static_cast<int>(std::lround(width * k));
         bool over_space = cur.x >= left && cur.x < right &&
                           (room ? (cur.y >= strip_top && cur.y < top) : (cur.y >= wa.top && cur.y <= wa.top + 1));
@@ -2237,6 +2263,9 @@ void WindowStreamer::menubar_loop() {
         // Show, or follow the window / the app's menus.
         show_bar({bar_x - menubar_x0_, bar_y}, menubar_x0_, width);
     }
+    // WSM+ pinned bar: the loop that claimed the top strip gives it back on its own thread.
+    menubar_px_h_.store(0);
+    reserve_screen_top(0);
 }
 
 void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {

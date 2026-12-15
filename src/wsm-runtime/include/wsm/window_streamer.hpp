@@ -82,6 +82,8 @@ public:
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
     size_t window_count() const;
+    // The Mac screen's size in points, as macOS reports it (0 until the runtime answers).
+    void guest_screen(int& w, int& h) const;
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
@@ -157,6 +159,9 @@ private:
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
+    // WSM+ pinned bar: its height in Windows pixels, claimed from Windows as an AppBar strip so
+    // maximised windows stop below it. Written with mu_ held, read by the loop before mu_.
+    std::atomic<int> menubar_px_h_{0};
     std::atomic<int64_t> menubar_click_ms_{0};
     // Windows partly below the runtime's screen have no pixels there (Xcode came back at y 580,
     // 900 tall, on a 984-point screen: cut off). Each is moved up inside the runtime once, by

@@ -1679,8 +1679,13 @@ int main() {
             // a sharp HiDPI desktop on its own from 3840 pixels wide.
             DEVMODEW dm{}; dm.dmSize = sizeof(dm);
             EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
+            // WSM+: what macOS really has now (its screen in points), so a saved size that did not
+            // reach macOS, or a smaller one macOS chose, is visible in Settings.
+            int mac_w = 0, mac_h = 0;
+            streamer.guest_screen(mac_w, mac_h);
             resp = http_response(200, "OK", "{\"resolution\":\"" + runtime.display_resolution() + "\",\"host_width\":" +
-                                 std::to_string(dm.dmPelsWidth) + ",\"host_height\":" + std::to_string(dm.dmPelsHeight) + "}");
+                                 std::to_string(dm.dmPelsWidth) + ",\"host_height\":" + std::to_string(dm.dmPelsHeight) +
+                                 ",\"mac_width\":" + std::to_string(mac_w) + ",\"mac_height\":" + std::to_string(mac_h) + "}");
         } else if (method == "POST" && path == "/api/settings/display") {
             static const char* kSizes[] = {"1920x1080", "2560x1440", "3200x1800", "3840x2160"};
             const std::string want = extract_http_body(req);

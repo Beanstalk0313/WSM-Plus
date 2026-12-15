@@ -48,6 +48,12 @@ bool windows_taskbar_autohide();
 // False when the taskbar window is not found or the state does not change.
 bool set_windows_taskbar_autohide(bool on);
 
+// WSM+ Settings > "Mac menu bar at the top": keeps a strip at the top of the primary screen
+// free for the Mac menu bar, so maximised Windows windows stop below the bar instead of going
+// under it. height_px = 0 gives the space back. True when Windows took the request; a request
+// that fails leaves the screen as it was.
+bool reserve_screen_top(int height_px);
+
 // Registers HKCU\Software\Classes file associations for .dmg, .pkg, and .app
 // so double-clicking them in Windows Explorer invokes `wsm.exe open "%1"` (no admin required).
 // Removes the Start menu and Desktop shortcuts of an app.

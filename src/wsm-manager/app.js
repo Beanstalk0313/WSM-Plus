@@ -576,9 +576,14 @@ async function refreshDisplay() {
   sizes.forEach(([v, label]) => { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); });
   sel.value = d.resolution;
   $("display-apply").disabled = true;
-  $("display-note").textContent = "The size of macOS' screen: Mac windows can be at most this big. " +
-    (d.host_width ? `This PC's screen is ${d.host_width} × ${d.host_height}. ` : "") +
-    "Larger sizes use more of the GPU and CPU while apps are open.";
+  // WSM+: what macOS really uses. A size macOS did not take shows here, not only inside macOS.
+  const macNow = d.mac_width && d.mac_height ? `${d.mac_width} × ${d.mac_height}` : "";
+  let note = "The size of macOS' screen: Mac windows can be at most this big. ";
+  if (d.host_width) note += `This PC's screen is ${d.host_width} × ${d.host_height}. `;
+  if (macNow) note += `macOS is using ${macNow}` +
+    (macNow === d.resolution.replace("x", " × ") ? ". " : `, not ${d.resolution.replace("x", " × ")}: restart macOS to use this size. `);
+  note += "Larger sizes use more of the GPU and CPU while apps are open.";
+  $("display-note").textContent = note;
   $("display-row").hidden = false;
 }
 $("display-size").onchange = () => { if (displayLoaded) $("display-apply").disabled = $("display-size").value === displayLoaded.resolution; };

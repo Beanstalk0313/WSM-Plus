@@ -9098,3 +9098,470 @@ index 3b72696..45e40d7 100644
      }
  }
  
+diff --git a/WSMPLUS.md b/WSMPLUS.md
+index 52819b1..e4e9f25 100644
+--- a/WSMPLUS.md
++++ b/WSMPLUS.md
+@@ -171,12 +171,20 @@ Windows screen instead: the "hybrid" look, with the Mac menus one click away abo
+ - `WindowStreamer::set_pinned_menubar()` writes `runtime\config\mac-menu-bar`; the constructor
+   reads it, so the setting survives a restart of WSM+.
+ - `menubar_loop()`: with the switch on, the app is the focused WSM window, or the app whose bar is
+-  already up, or the frontmost Mac app. The bar is the whole Mac bar: `show_bar()` is given crop
+-  x 0 in pinned mode, so the picture runs from the Apple menu to the status icons. It is placed at
+-  `SPI_GETWORKAREA` top (so a taskbar at the top stays usable), as wide as the Windows screen in
+-  points (`(wa.right - wa.left) / ui_scale`, at most `screen_w_`, so it fills the screen at any
+-  scaling), and it stays up. The menu windows (`menubar_child`) follow it, so a click opens the
+-  real Mac menu under it. On hover the bar is still the app's menus only.
++  already up, or the frontmost Mac app. With no Mac window open at all the bar stays up anyway
++  (`GuestWin no_app`): it is cut live from the runtime's screen, so it shows Finder's menus, as a
++  Mac does. The bar is the whole Mac bar: `show_bar()` is given crop x 0 in pinned mode, so the
++  picture runs from the Apple menu to the status icons. It is placed at the top of the primary
++  monitor (`MONITORINFO.rcMonitor`, so a taskbar at the top stays usable), as wide as that monitor
++  in points (at most `screen_w_`, so it fills the screen at any scaling), and it stays up. The menu
++  windows (`menubar_child`) follow it, so a click opens the real Mac menu under it. On hover the
++  bar is still the app's menus only.
++- `shell_integration.cpp` `reserve_screen_top()`: an AppBar (`SHAppBarMessage` `ABM_NEW`,
++  `ABM_QUERYPOS`, `ABM_SETPOS`, `ABM_REMOVE`) claims a strip as tall as the bar at the top of the
++  primary screen, so Windows shrinks the work area and a maximised Windows window stops below the
++  bar instead of covering it. The loop claims it before taking `mu_` (`menubar_px_h_`), because a
++  settings change makes Windows broadcast messages, and releases it whenever the switch is off,
++  the Mac desktop is open, or WSM+ stops. Only the menu bar thread touches the AppBar.
+ - It hides while the Mac desktop window is open, because that window already shows the real bar.
+ - `wsmd.cpp`: `GET` and `POST /api/settings/mac-menu-bar` (`on` / `off`, JSON `enabled`).
+ - Manager: **Mac menu bar at the top** row (`#mac-menu-bar-toggle`), `refreshMacMenuBar()`.
+@@ -198,6 +206,23 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
+ - Manager: **Hide the Windows taskbar** row (`#windows-taskbar-toggle`), `refreshWindowsTaskbar()`,
+   refreshed by `setSettings(true)`.
+ 
++### 9. Mac screen size reaches macOS
++
++Files: `src/wsm-runtime/src/runtime_host.cpp`, `src/wsm-runtime/src/wsmd.cpp`,
++`src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/include/wsm/window_streamer.hpp`,
++`src/wsm-manager/app.js`
++
++A size chosen in Settings stayed at 1920 × 1080 inside macOS, which also kept the pinned menu bar
++short of the right edge of a 2560 × 1440 screen.
++
++- `RuntimeHost::set_display_resolution()` now sets the two places separately (`--resolution` and
++  `--env REIMS_VGPU_HEADLESS_MODE=<w>x<h>`), reads both back, and writes whichever one reims-ctl
++  did not save straight into `vm.toml` (`set_vm_toml_value()`, every other line untouched). The
++  result goes to `logs\runtime.log` as `Mac screen size <w>x<h> saved` or `NOT saved`.
++- `WindowStreamer::guest_screen()` returns the size macOS reports (its screen in points).
++- `GET /api/settings/display` adds `mac_width` / `mac_height`; the Settings note says what macOS
++  is using and asks for a restart when it does not match the saved size.
++
+ ## Checks after an update
+ 
+ 1. Settings shows both switches. A new Mac app gets only the shortcut that is on.
+@@ -209,7 +234,12 @@ Files: `src/wsm-runtime/src/window_streamer.cpp`, `src/wsm-runtime/src/shell_int
+    real state, so it also follows a change made in Windows' taskbar settings.
+ 6. **Mac menu bar at the top**: with it on, the whole Mac menu bar of the frontmost Mac app spans
+    the top of the screen above Windows apps, from the Apple menu to the status icons. A click opens
+-   the real Mac menu. The right end can be cut short when Windows' scaling is not 100 %.
++   the real Mac menu. It stays when every Mac window is closed. A maximised Windows window stops
++   below it. With the switch off, the top strip comes back. The right end is only short of the
++   edge when macOS' screen is narrower than the PC screen (see check 7).
++7. **Mac screen size**: Settings says what macOS is using. After choosing 2560 × 1440 and
++   restarting macOS, macOS is 2560 × 1440 and the pinned bar reaches the right edge of a
++   2560 × 1440 screen. `logs\runtime.log` ends with `Mac screen size 2560x1440 saved`.
+ 4. `wsm relink-shortcuts` still works, and no Mac app shortcut for another program is touched.
+ 
+ ## Known limits of this first build
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index a4d618c..dbe1c4c 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -576,9 +576,14 @@ async function refreshDisplay() {
+   sizes.forEach(([v, label]) => { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); });
+   sel.value = d.resolution;
+   $("display-apply").disabled = true;
+-  $("display-note").textContent = "The size of macOS' screen: Mac windows can be at most this big. " +
+-    (d.host_width ? `This PC's screen is ${d.host_width} × ${d.host_height}. ` : "") +
+-    "Larger sizes use more of the GPU and CPU while apps are open.";
++  // WSM+: what macOS really uses. A size macOS did not take shows here, not only inside macOS.
++  const macNow = d.mac_width && d.mac_height ? `${d.mac_width} × ${d.mac_height}` : "";
++  let note = "The size of macOS' screen: Mac windows can be at most this big. ";
++  if (d.host_width) note += `This PC's screen is ${d.host_width} × ${d.host_height}. `;
++  if (macNow) note += `macOS is using ${macNow}` +
++    (macNow === d.resolution.replace("x", " × ") ? ". " : `, not ${d.resolution.replace("x", " × ")}: restart macOS to use this size. `);
++  note += "Larger sizes use more of the GPU and CPU while apps are open.";
++  $("display-note").textContent = note;
+   $("display-row").hidden = false;
+ }
+ $("display-size").onchange = () => { if (displayLoaded) $("display-apply").disabled = $("display-size").value === displayLoaded.resolution; };
+diff --git a/src/wsm-runtime/include/wsm/shell_integration.hpp b/src/wsm-runtime/include/wsm/shell_integration.hpp
+index b62d6d5..3eac5a0 100644
+--- a/src/wsm-runtime/include/wsm/shell_integration.hpp
++++ b/src/wsm-runtime/include/wsm/shell_integration.hpp
+@@ -48,6 +48,12 @@ bool windows_taskbar_autohide();
+ // False when the taskbar window is not found or the state does not change.
+ bool set_windows_taskbar_autohide(bool on);
+ 
++// WSM+ Settings > "Mac menu bar at the top": keeps a strip at the top of the primary screen
++// free for the Mac menu bar, so maximised Windows windows stop below the bar instead of going
++// under it. height_px = 0 gives the space back. True when Windows took the request; a request
++// that fails leaves the screen as it was.
++bool reserve_screen_top(int height_px);
++
+ // Registers HKCU\Software\Classes file associations for .dmg, .pkg, and .app
+ // so double-clicking them in Windows Explorer invokes `wsm.exe open "%1"` (no admin required).
+ // Removes the Start menu and Desktop shortcuts of an app.
+diff --git a/src/wsm-runtime/include/wsm/window_streamer.hpp b/src/wsm-runtime/include/wsm/window_streamer.hpp
+index 050c952..b4aad4b 100644
+--- a/src/wsm-runtime/include/wsm/window_streamer.hpp
++++ b/src/wsm-runtime/include/wsm/window_streamer.hpp
+@@ -82,6 +82,8 @@ public:
+     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
+     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
+     size_t window_count() const;
++    // The Mac screen's size in points, as macOS reports it (0 until the runtime answers).
++    void guest_screen(int& w, int& h) const;
+     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
+     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
+     uint64_t frames_presented() const noexcept { return frames_.load(); }
+@@ -157,6 +159,9 @@ private:
+     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
+     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
+     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
++    // WSM+ pinned bar: its height in Windows pixels, claimed from Windows as an AppBar strip so
++    // maximised windows stop below it. Written with mu_ held, read by the loop before mu_.
++    std::atomic<int> menubar_px_h_{0};
+     std::atomic<int64_t> menubar_click_ms_{0};
+     // Windows partly below the runtime's screen have no pixels there (Xcode came back at y 580,
+     // 900 tall, on a 984-point screen: cut off). Each is moved up inside the runtime once, by
+diff --git a/src/wsm-runtime/src/runtime_host.cpp b/src/wsm-runtime/src/runtime_host.cpp
+index 0e4cf32..d2513df 100644
+--- a/src/wsm-runtime/src/runtime_host.cpp
++++ b/src/wsm-runtime/src/runtime_host.cpp
+@@ -16,6 +16,7 @@
+ #include <filesystem>
+ #include <fstream>
+ #include <iterator>
++#include <sstream>
+ #include <vector>
+ 
+ namespace fs = std::filesystem;
+@@ -219,11 +220,86 @@ std::string RuntimeHost::display_resolution() const {
+     return "1920x1080";
+ }
+ 
++namespace {
++// WSM+ : writes key = "value" into [section] of vm.toml, adding the section or the key when it is
++// missing. Every other line, and the file's line endings, stay byte for byte the same. Used when
++// reims-ctl does not save the Mac screen size itself.
++bool set_vm_toml_value(const std::string& path, const std::string& section, const std::string& key,
++                       const std::string& value) {
++    std::string text;
++    {
++        std::ifstream in(path, std::ios::binary);
++        if (!in) return false;
++        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++    }
++    const std::string nl = text.find("\r\n") != std::string::npos ? std::string("\r\n") : std::string("\n");
++    std::vector<std::string> lines;
++    {
++        std::istringstream in(text);
++        for (std::string line; std::getline(in, line);) {
++            if (!line.empty() && line.back() == '\r') line.pop_back();
++            lines.push_back(line);
++        }
++    }
++    const std::string want = key + " = \"" + value + "\"";
++    bool in_section = false, wrote = false;
++    for (size_t i = 0; i < lines.size(); ++i) {
++        const std::string& line = lines[i];
++        if (!line.empty() && line[0] == '[') {
++            if (in_section && !wrote) { lines.insert(lines.begin() + static_cast<long>(i), want); wrote = true; ++i; }
++            in_section = line == "[" + section + "]";
++            continue;
++        }
++        if (!in_section) continue;
++        const size_t eq = line.find('=');
++        if (eq == std::string::npos) continue;
++        std::string k = line.substr(0, eq);
++        k.erase(0, k.find_first_not_of(" \t"));
++        k.erase(k.find_last_not_of(" \t") + 1);
++        if (k != key) continue;
++        lines[i] = want;
++        wrote = true;
++    }
++    if (!wrote) {
++        if (!in_section) lines.push_back("[" + section + "]");
++        lines.push_back(want);
++    }
++    std::ofstream out(path, std::ios::binary | std::ios::trunc);
++    if (!out) return false;
++    for (const auto& line : lines) out << line << nl;
++    return out.good();
++}
++} // namespace
++
+ bool RuntimeHost::set_display_resolution(const std::string& resolution, std::string& err) {
+     if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
+     std::lock_guard<std::mutex> l(mu_);
+-    if (reims("set " + vm_ + " --resolution " + resolution + " --env REIMS_VGPU_HEADLESS_MODE=" + resolution) != 0) { err = "WSM couldn't save the Mac screen size."; return false; }
++    const std::string toml = vm_dir_ + "\\vm.toml";
++    // The size reaches macOS two ways: the display's own size ([display] resolution) and the size
++    // of the vGPU when it has no window (REIMS_VGPU_HEADLESS_MODE), which is what macOS is offered
++    // in WSM. WSM+ sets both, each on its own so one failing does not lose the other, then reads
++    // them back and writes into vm.toml whatever reims-ctl did not save. Issue: the Settings choice
++    // was saved but macOS stayed at 1920 x 1080.
++    reims("set " + vm_ + " --resolution " + resolution);
++    reims("set " + vm_ + " --env REIMS_VGPU_HEADLESS_MODE=" + resolution);
++    if (display_resolution() != resolution) set_vm_toml_value(toml, "display", "resolution", resolution);
++    bool env_saved = false;
++    {
++        std::ifstream in(toml);
++        bool in_env = false;
++        for (std::string line; std::getline(in, line);) {
++            if (!line.empty() && line.back() == '\r') line.pop_back();
++            if (!line.empty() && line[0] == '[') { in_env = line == "[env]"; continue; }
++            if (in_env && line.find("REIMS_VGPU_HEADLESS_MODE") != std::string::npos &&
++                line.find(resolution) != std::string::npos) { env_saved = true; break; }
++        }
++    }
++    if (!env_saved) set_vm_toml_value(toml, "env", "REIMS_VGPU_HEADLESS_MODE", resolution);
++    const bool saved = display_resolution() == resolution;
++    std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
++        << "Mac screen size " << resolution << (saved ? " saved" : " NOT saved") << "\n";
++    if (!saved) { err = "WSM couldn't save the Mac screen size."; return false; }
+     return true;
+ }
+ 
+diff --git a/src/wsm-runtime/src/shell_integration.cpp b/src/wsm-runtime/src/shell_integration.cpp
+index 8dcd976..646cc66 100644
+--- a/src/wsm-runtime/src/shell_integration.cpp
++++ b/src/wsm-runtime/src/shell_integration.cpp
+@@ -286,6 +286,73 @@ bool set_windows_taskbar_autohide(bool on) {
+     return windows_taskbar_autohide() == on;
+ }
+ 
++// WSM+ "Mac menu bar at the top": an AppBar (the mechanism taskbars use) claims the top strip of
++// the primary screen, so Windows shrinks the work area and maximised windows stop below the bar.
++// The bar itself is a DirectComposition window; this only tells Windows where it is.
++namespace {
++
++HWND appbar_window = nullptr;   // the strip's owner window; nullptr = no strip
++int appbar_height = 0;          // pixels claimed now
++UINT appbar_msg = 0;            // the callback message Windows posts to it
++
++LRESULT CALLBACK appbar_proc(HWND window, UINT message, WPARAM, LPARAM) {
++    if (message == appbar_msg) return 0;   // ABN_* notifications: nothing to do
++    return DefWindowProcW(window, message, 0, 0);
++}
++
++bool appbar_start() {
++    if (appbar_window) return true;
++    HINSTANCE instance = GetModuleHandleW(nullptr);
++    WNDCLASSEXW wc{};
++    wc.cbSize = sizeof(wc);
++    wc.lpfnWndProc = appbar_proc;
++    wc.hInstance = instance;
++    wc.lpszClassName = L"WSMPlusMenuBarStrip";
++    RegisterClassExW(&wc);   // already registered on a second call: harmless
++    appbar_window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"WSM+ menu bar", WS_POPUP,
++                                    0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
++    if (!appbar_window) return false;
++    appbar_msg = RegisterWindowMessageW(L"WSMPlusMenuBarMessage");
++    APPBARDATA abd{};
++    abd.cbSize = sizeof(abd);
++    abd.hWnd = appbar_window;
++    abd.uCallbackMessage = appbar_msg;
++    if (!SHAppBarMessage(ABM_NEW, &abd)) return true;   // ABM_SETPOS still works without it
++    return true;
++}
++
++} // namespace
++
++bool reserve_screen_top(int height_px) {
++    if (height_px <= 0) {
++        appbar_height = 0;
++        if (!appbar_window) return true;
++        APPBARDATA abd{};
++        abd.cbSize = sizeof(abd);
++        abd.hWnd = appbar_window;
++        SHAppBarMessage(ABM_REMOVE, &abd);
++        DestroyWindow(appbar_window);
++        appbar_window = nullptr;
++        return true;
++    }
++    if (!appbar_start()) return false;
++    if (height_px == appbar_height) return true;
++    MONITORINFO mi{};
++    mi.cbSize = sizeof(mi);
++    const POINT origin{0, 0};
++    GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &mi);
++    APPBARDATA abd{};
++    abd.cbSize = sizeof(abd);
++    abd.hWnd = appbar_window;
++    abd.uEdge = ABE_TOP;
++    abd.rc = mi.rcMonitor;
++    abd.rc.bottom = mi.rcMonitor.top + height_px;
++    // QUERYPOS first, as the shell documents: it adjusts the rectangle to what is free.
++    if (!SHAppBarMessage(ABM_QUERYPOS, &abd) || !SHAppBarMessage(ABM_SETPOS, &abd)) return false;
++    appbar_height = height_px;
++    return true;
++}
++
+ // Explicit directories also let automated tests check collision handling without touching a
+ // person's actual Desktop or Start menu.
+ bool create_app_shortcuts_in(const std::string& app_name, const std::string& bundle_id,
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index 45e40d7..99c1fff 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -10,6 +10,7 @@
+ #include "wsm/window_focus.hpp"
+ #include "wsm/ssh_port.hpp"
+ #include "wsm/host_probe.hpp"
++#include "wsm/shell_integration.hpp"
+ 
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
+@@ -725,6 +726,12 @@ void WindowStreamer::stop() {
+     if (setup_thread_.joinable()) setup_thread_.join();
+ }
+ 
++void WindowStreamer::guest_screen(int& w, int& h) const {
++    std::lock_guard<std::mutex> lk(mu_);
++    w = screen_w_;
++    h = screen_h_;
++}
++
+ std::string WindowStreamer::debug_json() const {
+     std::lock_guard<std::mutex> lk(mu_);
+     std::ostringstream o;
+@@ -2147,8 +2154,14 @@ void WindowStreamer::menubar_loop() {
+         // calls back into this class (mu_). Asking it under mu_ deadlocked both (wsmd hung).
+         int left = 0, top = 0, right = 0, bottom = 0;
+         const bool have_rect = fid && compositor_.window_screen_rect(fid, left, top, right, bottom);
++        // The top strip is claimed only while the pinned bar is really there, and it is claimed
++        // here, before taking mu_: an AppBar change makes Windows broadcast a settings change,
++        // and a window proc that asks for mu_ would deadlock against this one.
++        const bool want_strip = menubar_pinned_.load() && !desktop_open_.load() && menubar_px_h_.load() > 0;
++        reserve_screen_top(want_strip ? menubar_px_h_.load() : 0);
+         std::lock_guard<std::mutex> lk(mu_);
+-        const bool shown = menubar_pid_ != 0;
++        // The bar itself is the proof that it is shown (the pinned bar has no app window).
++        const bool shown = wins_.count(kMenuBarWid) != 0;
+         auto hide = [&]() {
+             if (!shown) return;
+             compositor_.destroy_window(kIdBase | kMenuBarWid);
+@@ -2156,37 +2169,40 @@ void WindowStreamer::menubar_loop() {
+             menubar_pid_ = 0;
+         };
+         auto it = fid ? wins_.find(static_cast<uint32_t>(fid & 0xFFFFFFFFu)) : wins_.end();
++        const GuestWin* g = it != wins_.end() && app_layer(it->second.layer) ? &it->second : nullptr;
+         // WSM+ pinned bar: with no focused Windows window of ours, keep the bar of the app it
+         // already shows, or take the frontmost Mac app.
+-        if (menubar_pinned_.load() && (it == wins_.end() || !app_layer(it->second.layer))) {
++        if (menubar_pinned_.load() && !g) {
+             if (menubar_pid_ != 0) {
+                 for (auto w = wins_.begin(); w != wins_.end(); ++w)
+                     if (w->first != kMenuBarWid && w->first != kDesktopWid && w->second.pid == menubar_pid_ &&
+-                        app_layer(w->second.layer)) { it = w; break; }
++                        app_layer(w->second.layer)) { g = &w->second; break; }
+             }
+-            if (it == wins_.end() || !app_layer(it->second.layer)) {
++            if (!g) {
+                 for (auto w = wins_.begin(); w != wins_.end(); ++w) {
+                     if (w->first == kMenuBarWid || w->first == kDesktopWid || w->second.pid == 0 ||
+                         !app_layer(w->second.layer)) continue;
+-                    if (it == wins_.end() || w->second.z > it->second.z) it = w;
++                    if (!g || w->second.z > g->z) g = &w->second;
+                 }
+             }
+         }
+-        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ ||
+-            desktop_open_.load()) { hide(); continue; }
+-        const GuestWin& g = it->second;
++        // No Mac window open at all: the bar stays. It is cut live from the runtime's own screen,
++        // so it shows the menus of whatever app macOS has in front (Finder), as a Mac does.
++        GuestWin no_app;
++        if (!g && menubar_pinned_.load()) g = &no_app;
++        if (!g || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_ || desktop_open_.load()) { hide(); continue; }
+         // One place that puts the bar up: the hover strip and the pinned bar use it. crop_x is the
+         // runtime x the picture starts at: the app's menus on hover, the whole bar when pinned.
+         auto show_bar = [&](const std::pair<int, int>& off, int crop_x, int bar_width) {
+             auto bar_w = wins_.find(kMenuBarWid);
+-            const bool changed = bar_w == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != off ||
++            const bool changed = bar_w == wins_.end() || menubar_pid_ != g->pid || menubar_off_ != off ||
+                                  bar_w->second.x != crop_x || bar_w->second.w != bar_width || bar_w->second.h != menubar_h_;
+             if (!changed) return;
+-            if (menubar_pid_ != g.pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
+-            menubar_pid_ = g.pid;
++            if (menubar_pid_ != g->pid && menubar_pid_ != 0) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
++            menubar_pid_ = g->pid;
+             menubar_off_ = off;
+             GuestWin& b = wins_[kMenuBarWid];
+-            b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
++            b.wid = kMenuBarWid; b.pid = g->pid; b.layer = 25; b.owner = g->owner; b.bundle = g->bundle;
+             b.x = crop_x; b.y = 0; b.w = bar_width; b.h = menubar_h_;
+             b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
+             b.changed_ms = 0; b.last_hash = 0;
+@@ -2196,12 +2212,22 @@ void WindowStreamer::menubar_loop() {
+         if (menubar_pinned_.load()) {
+             // The bar sits at the top edge of the Windows screen, in front of other windows, as on
+             // a Mac: the menu of the frontmost Mac app is one click away from any Windows app.
++            // The strip under it is claimed (reserve_screen_top), so maximised Windows windows
++            // stop below the bar instead of going under it.
+             // The whole Mac bar, from the Apple menu to the status icons, edge to edge of the
+             // Windows screen: the picture starts at runtime x 0, so clicks land where they look.
+-            const int pin_y = static_cast<int>(std::lround(wa.top / k));
+-            const int pin_x = static_cast<int>(std::lround(wa.left / k));
+-            const int pin_w = std::min(screen_w_, static_cast<int>(std::lround((wa.right - wa.left) / k)));
+-            if (pin_w > 0 && menubar_h_ > 0) show_bar({pin_x, pin_y}, 0, pin_w);
++            MONITORINFO mi{};
++            mi.cbSize = sizeof(mi);
++            GetMonitorInfoW(MonitorFromPoint(POINT{wa.left, wa.top}, MONITOR_DEFAULTTOPRIMARY), &mi);
++            const int pin_x = static_cast<int>(std::lround(mi.rcMonitor.left / k));
++            const int pin_y = static_cast<int>(std::lround(mi.rcMonitor.top / k));
++            const int pin_w = std::min(screen_w_, static_cast<int>(std::lround((mi.rcMonitor.right - mi.rcMonitor.left) / k)));
++            if (pin_w > 0 && menubar_h_ > 0) {
++                menubar_px_h_.store(static_cast<int>(std::lround(menubar_h_ * k)));
++                show_bar({pin_x, pin_y}, 0, pin_w);
++            } else {
++                menubar_px_h_.store(0);
++            }
+             continue;
+         }
+         // The app window as it is on the Windows desktop (wherever the user dragged it).
+@@ -2215,7 +2241,7 @@ void WindowStreamer::menubar_loop() {
+         const int strip_bottom = strip_top + bar_h_px;
+         const int bar_x = static_cast<int>(std::lround(left / k));
+         const int bar_y = static_cast<int>(std::lround(strip_top / k));
+-        const int width = std::min(menubar_x1_ - menubar_x0_, g.w);
++        const int width = std::min(menubar_x1_ - menubar_x0_, g->w);
+         const int bar_right = left + static_cast<int>(std::lround(width * k));
+         bool over_space = cur.x >= left && cur.x < right &&
+                           (room ? (cur.y >= strip_top && cur.y < top) : (cur.y >= wa.top && cur.y <= wa.top + 1));
+@@ -2237,6 +2263,9 @@ void WindowStreamer::menubar_loop() {
+         // Show, or follow the window / the app's menus.
+         show_bar({bar_x - menubar_x0_, bar_y}, menubar_x0_, width);
+     }
++    // WSM+ pinned bar: the loop that claimed the top strip gives it back on its own thread.
++    menubar_px_h_.store(0);
++    reserve_screen_top(0);
+ }
+ 
+ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index 73c516a..afac8c2 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -1679,8 +1679,13 @@ int main() {
+             // a sharp HiDPI desktop on its own from 3840 pixels wide.
+             DEVMODEW dm{}; dm.dmSize = sizeof(dm);
+             EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
++            // WSM+: what macOS really has now (its screen in points), so a saved size that did not
++            // reach macOS, or a smaller one macOS chose, is visible in Settings.
++            int mac_w = 0, mac_h = 0;
++            streamer.guest_screen(mac_w, mac_h);
+             resp = http_response(200, "OK", "{\"resolution\":\"" + runtime.display_resolution() + "\",\"host_width\":" +
+-                                 std::to_string(dm.dmPelsWidth) + ",\"host_height\":" + std::to_string(dm.dmPelsHeight) + "}");
++                                 std::to_string(dm.dmPelsWidth) + ",\"host_height\":" + std::to_string(dm.dmPelsHeight) +
++                                 ",\"mac_width\":" + std::to_string(mac_w) + ",\"mac_height\":" + std::to_string(mac_h) + "}");
+         } else if (method == "POST" && path == "/api/settings/display") {
+             static const char* kSizes[] = {"1920x1080", "2560x1440", "3200x1800", "3840x2160"};
+             const std::string want = extract_http_body(req);
